@@ -979,6 +979,21 @@ function plainAddress() {
   return forcedProvider ? `${location.pathname}?p=${forcedProvider}` : location.pathname;
 }
 
+/**
+ * Counts visits with Cloudflare Web Analytics: no cookies, nothing stored on the
+ * device, nothing about the search. Off until the deploy sets CF_ANALYTICS_TOKEN,
+ * and off on http (local runs and the tests). One page view per page load: the
+ * app's history.replaceState calls aren't new pages ("spa": false).
+ */
+function startVisitCount(token) {
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(token || '') || location.protocol !== 'https:') return;
+  const script = document.createElement('script');
+  script.defer = true;
+  script.src = 'https://static.cloudflareinsights.com/beacon.min.js';
+  script.dataset.cfBeacon = JSON.stringify({ token, spa: false });
+  document.head.append(script);
+}
+
 /** The map view for `provider`'s kind, created once (concurrent callers share it). */
 function ensureMap(provider) {
   const wanted = provider.id === 'google' ? 'google' : 'leaflet';
@@ -1709,6 +1724,8 @@ function init() {
   // A search link was opened: its search runs below, and the address bar goes back
   // to the plain site, so sharing the page from the browser shares the app itself.
   if (linkSearch !== null) history.replaceState({ search: linkSearch }, '', plainAddress());
+  // Only now, so a shared link's start points never reach the visit count.
+  startVisitCount(config.cfAnalyticsToken);
   // A shared link: show its results right away, on the place it shared if any. (Not
   // inside a frame, where another site could run billed searches on visitors' behalf.)
   const canSearch = Boolean(state.a && state.b);

@@ -214,6 +214,24 @@ group `shares`, שדה `expireAt`) מוחקת אותם בפועל, בדרך כל
 משתפים, והקישור הוא קישור קצר עם `?r=`. אם השלב נכשל, השגיאה שלו אומרת מה חסר, והאתר עצמו מתפרסם בכל זאת (בלי השירות).
 אם יש למפתח גישה ליותר מחשבון אחד, מוסיפים ב-**Variables** את `CLOUDFLARE_ACCOUNT_ID` עם מזהה החשבון.
 
+### 5. ספירת ביקורים (Cloudflare Web Analytics, לא חובה)
+
+GitHub Pages לא סופר כניסות לאתר. Cloudflare Web Analytics סופר אותן בחינם, בלי עוגיות ובלי להעביר את האתר
+ל-Cloudflare, ומראה כמה ביקורים היו, מאיזה אתר הגיעו, מאיזו מדינה ומאיזה מכשיר.
+
+1. ב-[Cloudflare](https://dash.cloudflare.com) ‏(חשבון חינמי): **Web Analytics** (בתפריט, תחת Analytics & Logs) ← **Add a site**.
+2. ב-hostname כותבים `itaigree.github.io` (בלי `https://` ובלי `/InTheMiddle`) ← **Done**.
+3. במסך ההתקנה מופיע קטע קוד עם `data-cf-beacon='{"token": "..."}'`. מעתיקים רק את הערך של `token`
+   (לא צריך את הקטע עצמו, האתר מוסיף אותו).
+4. ב-GitHub: ‏Settings ← Secrets and variables ← Actions ← בלשונית **Variables** ← New repository variable ←
+   שם: `CF_ANALYTICS_TOKEN`, ערך: ה-token. (זה לא סוד: ה-token מופיע ממילא בקוד של כל אתר שמשתמש בו.)
+5. מריצים את הפריסה (Actions ← Test and deploy ← Run workflow).
+
+**בדיקה:** בהרצה, השלב "Write config.js and stamp the service worker" כותב `Visit count: Cloudflare Web Analytics`.
+אחרי כניסה לאתר, הביקור מופיע ב-Web Analytics אחרי כמה דקות. האתר טוען את הספירה רק אחרי שהחיפוש
+יורד מהכתובת, כך שהיא רואה את הכתובת הנקייה. (נתוני הטעינה של הדפדפן עשויים עדיין לכלול את הכתובת המקורית
+של קישור ששותף, ולכן דף הפרטיות אומר זאת.) חוסמי פרסומות חוסמים גם אותה, אז המספר האמיתי קצת גבוה יותר.
+
 ## פיתוח מקומי
 
 אין שלב build. כל האתר נמצא בתיקייה `site/`.
