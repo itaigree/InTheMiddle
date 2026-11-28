@@ -6,4 +6,6 @@ window.APP_CONFIG = {
   googleMapId: '',
   // The share service (worker/share.js) that keeps free results for shared links.
   shareApiUrl: '',
+  // Cloudflare Web Analytics site token: counts visits when set (README, "ספירת ביקורים").
+  cfAnalyticsToken: '',
 };
