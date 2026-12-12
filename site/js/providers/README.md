@@ -21,9 +21,10 @@ provider.suggestFooter    // short plain-text attribution under autocomplete sug
 
 await provider.ready()    // load SDKs; throws ProviderUnavailableError if unusable
 
-// Autocomplete while typing. Biased to Israel, Hebrew results.
+// Autocomplete while typing. Biased to Israel, Hebrew results, each place once.
+// `value` (default: title) is what the field gets when it's picked, e.g. a street with its town.
 await provider.suggest(query, { signal })
-//   -> [{ title, subtitle?, resolve: () => Promise<{label, lat, lng} | null> }]
+//   -> [{ title, subtitle?, value?, resolve: () => Promise<{label, lat, lng} | null> }]
 
 // Free text -> best match, or null when nothing matches.
 await provider.geocode(text)            // -> {label, lat, lng} | null

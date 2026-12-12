@@ -1,18 +1,32 @@
 // Free provider built on OpenStreetMap data and public services:
 //   Photon (komoot) – search-as-you-type and free-text lookup
+//   Nominatim       – free-text lookup only while Photon is down (max 1 request/second;
+//                     its policy forbids autocomplete, so it never serves suggestions)
 //   OSRM (FOSSGIS)  – driving routes and travel-time tables (max 1 request/second)
 //   Transitous      – public transit travel times (open-source, non-commercial use)
 //   Overpass API    – meeting places around the midpoint (cached, one query per search);
 //                     when it is busy (often), Photon lists the places nearest the midpoint
 // No key, no billing. These are community-run servers, so requests are kept few and
-// small. Nominatim is deliberately not used: its policy forbids autocomplete.
+// small, and addresses once found are remembered on the device (core/known-places.js).
 
 import { ProviderRequestError, isAbortError } from './errors.js';
 import { haversine, bearing } from '../core/geo.js';
 import { closedOnShabbat, intervalsFromOsm, openFromOsm, parseOsmHours } from '../core/shabbat.js';
+import { rememberPlace, recallPlace, recallMatching } from '../core/known-places.js';
 
 const PHOTON_URL = 'https://photon.komoot.io/api/';
 const PHOTON_REVERSE_URL = 'https://photon.komoot.io/reverse';
+const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search';
+/**
+ * After Photon fails, it's left alone this long: suggestions come from the addresses
+ * remembered on the device, and a typed address from Nominatim. (A Photon that is
+ * limiting this browser's requests stays shut for longer if asked again and again.)
+ */
+const PHOTON_REST_MS = 30 * 1000;
+/** Suggestions shown, of the more asked for: Photon repeats a place (a city and its boundary, a street's pieces). */
+const SUGGESTIONS_SHOWN = 6;
+const SUGGESTIONS_ASKED = 12;
+let photonFailedAt = -Infinity;
 const OSRM_URLS = ['https://routing.openstreetmap.de/routed-car', 'https://router.project-osrm.org'];
 const TRANSITOUS_URL = 'https://api.transitous.org/api/experimental/one-to-many-intermodal';
 // The public Overpass servers are often at capacity: one short try, then Photon
@@ -177,6 +191,7 @@ function rateLimited(gapMs) {
 }
 
 const osrmGate = rateLimited(1000);
+const nominatimGate = rateLimited(1100);
 
 /** Try each mirror in turn; give up with a Hebrew message for the user. */
 async function withMirrors(urls, fn, userMessage) {
@@ -197,6 +212,14 @@ async function withMirrors(urls, fn, userMessage) {
 
 // ------------------------------------------------------------------ geocoding
 
+/** A street (rather than a town, a neighbourhood or a place named like one). */
+const isStreet = (props) => props.type === 'street' || props.osm_key === 'highway';
+
+/**
+ * Where a result is: "השומר, ראשון לציון, מחוז המרכז". A town's own name is left out
+ * of its line ("ירושלים / מחוז ירושלים"), but a street keeps its town even when they
+ * share the name: the street ירושלים in ירושלים.
+ */
 function photonLabel(props) {
   const parts = [];
   const add = (v) => {
@@ -206,7 +229,36 @@ function photonLabel(props) {
   add(props.district);
   add(props.city || props.town || props.village);
   add(props.state);
-  return parts.filter((p) => p !== props.name).join(', ');
+  return (isStreet(props) ? parts : parts.filter((p) => p !== props.name)).join(', ');
+}
+
+/**
+ * Photon's answer as suggestions, each place once: Photon lists a city twice (the
+ * place and its boundary) and a street once per piece of it, which read the same.
+ * A street says so ("רחוב · …"), so the street ירושלים doesn't pass for the city,
+ * and goes into the field with its town ("ירושלים, ראשון לציון").
+ * -> [{title, subtitle, value, lat, lng}]
+ */
+export function parsePhoton(data) {
+  const seen = new Set();
+  const results = [];
+  for (const f of data?.features || []) {
+    if (f.geometry?.type !== 'Point' || !Array.isArray(f.geometry.coordinates)) continue;
+    const [lng, lat] = f.geometry.coordinates;
+    const props = f.properties || {};
+    const title = props.name || [props.street, props.housenumber].filter(Boolean).join(' ') || props.city || '';
+    if (!title || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    const street = isStreet(props);
+    const where = photonLabel(props);
+    const subtitle = street ? ['רחוב', where].filter(Boolean).join(' · ') : where;
+    const key = `${title}\n${subtitle}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const town = props.city || props.town || props.village;
+    const value = street && town ? `${title}, ${town}` : title;
+    results.push({ title, subtitle, value, lat, lng });
+  }
+  return results;
 }
 
 const photonCache = new Map();
@@ -219,27 +271,88 @@ async function photonSearch(query, { limit, signal }) {
   const url = `${PHOTON_URL}?${params}`;
   if (photonCache.size > 200) photonCache.clear();
   if (!photonCache.has(url)) {
+    if (Date.now() - photonFailedAt < PHOTON_REST_MS) throw new ProviderRequestError('Photon failed moments ago; not asked again yet');
     const pending = fetchJson(url, { signal, timeoutMs: 10000 });
     photonCache.set(url, pending);
     // A lookup cancelled while in flight (the user typed on) is forgotten at once,
     // so asking the same again right away (after a trailing space) sends a new
-    // request instead of getting the cancelled one. One that finished is kept.
+    // request instead of getting the cancelled one. One that finished is kept;
+    // one that failed is forgotten, and Photon is left to rest for a while.
     const forget = () => {
       if (photonCache.get(url) === pending) photonCache.delete(url);
     };
     signal?.addEventListener('abort', forget, { once: true });
-    pending.then(() => signal?.removeEventListener('abort', forget), forget);
+    pending.then(
+      () => signal?.removeEventListener('abort', forget),
+      (err) => {
+        forget();
+        if (!isAbortError(err) && !signal?.aborted) photonFailedAt = Date.now();
+      },
+    );
   }
-  const data = await photonCache.get(url);
-  return (data.features || [])
-    .filter((f) => f.geometry?.type === 'Point' && Array.isArray(f.geometry.coordinates))
-    .map((f) => {
-      const [lng, lat] = f.geometry.coordinates;
-      const props = f.properties || {};
-      const title = props.name || [props.street, props.housenumber].filter(Boolean).join(' ') || props.city || '';
-      return { title, subtitle: photonLabel(props), lat, lng };
-    })
-    .filter((r) => r.title && Number.isFinite(r.lat) && Number.isFinite(r.lng));
+  return parsePhoton(await photonCache.get(url));
+}
+
+/** A free-text lookup on Nominatim, for when Photon is down: the best match, or null. */
+async function nominatimSearch(query) {
+  const [west, south, east, north] = BBOX;
+  const params = new URLSearchParams({
+    q: query,
+    format: 'jsonv2',
+    limit: '1',
+    countrycodes: 'il,ps',
+    viewbox: [west, north, east, south].join(','),
+    bounded: '1',
+    'accept-language': 'he',
+  });
+  const data = await nominatimGate(() => fetchJson(`${NOMINATIM_URL}?${params}`, { timeoutMs: 10000 }));
+  const hit = Array.isArray(data) ? data[0] : null;
+  const lat = Number(hit?.lat);
+  const lng = Number(hit?.lon);
+  return hit && Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+}
+
+/**
+ * Free text -> coordinates: as found before on this device, else from Photon, else
+ * (Photon down) from Nominatim. Null when the text isn't found; throws when neither
+ * service answers.
+ */
+async function geocodeText(text) {
+  const known = recallPlace(text);
+  if (known) return known;
+  let found;
+  try {
+    const [first] = await photonSearch(text, { limit: 1 });
+    found = first ? { lat: first.lat, lng: first.lng } : null;
+  } catch (photonErr) {
+    if (isAbortError(photonErr)) throw photonErr;
+    console.warn('Photon failed, looking the address up on Nominatim', photonErr);
+    try {
+      found = await nominatimSearch(text);
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      const failed = new ProviderRequestError(`Photon and Nominatim failed: ${err.message}`, { cause: err });
+      failed.userMessage = 'שירות החיפוש החינמי לא זמין כרגע. כדאי לנסות שוב בעוד דקה.';
+      throw failed;
+    }
+  }
+  if (found) rememberPlace(text, found);
+  return found;
+}
+
+/**
+ * Suggestions while typing: Photon's, or while Photon is down, the addresses found
+ * before on this device that match (Nominatim can't be asked: its policy forbids it).
+ */
+async function suggestText(query, { signal } = {}) {
+  try {
+    return (await photonSearch(query, { limit: SUGGESTIONS_ASKED, signal })).slice(0, SUGGESTIONS_SHOWN);
+  } catch (err) {
+    if (isAbortError(err) || signal?.aborted) throw err;
+    const known = recallMatching(query, SUGGESTIONS_SHOWN);
+    if (!known.length) throw err;
+    return known.map((p) => ({ title: p.label, subtitle: 'חיפשת כבר', value: p.label, lat: p.lat, lng: p.lng }));
+  }
 }
 
 // -------------------------------------------------------------------- routing
@@ -657,7 +770,7 @@ export function createOsmProvider() {
     maxCandidates: 40,
     attributionHtml:
       '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> · ' +
-      'חיפוש: <a href="https://photon.komoot.io" target="_blank" rel="noopener">Photon</a> · ' +
+      'חיפוש: <a href="https://photon.komoot.io" target="_blank" rel="noopener">Photon</a> או <a href="https://nominatim.org" target="_blank" rel="noopener">Nominatim</a> · ' +
       'ניתוב: <a href="https://routing.openstreetmap.de/about.html" target="_blank" rel="noopener">OSRM (FOSSGIS)</a> · ' +
       'תחבורה ציבורית: <a href="https://transitous.org/sources/" target="_blank" rel="noopener">Transitous ומקורותיו</a> · ' +
       'מקומות: <a href="https://overpass-api.de" target="_blank" rel="noopener">Overpass API</a> או Photon · ' +
@@ -667,22 +780,23 @@ export function createOsmProvider() {
     async ready() {},
 
     async suggest(query, { signal } = {}) {
-      const results = await photonSearch(query, { limit: 6, signal });
+      const results = await suggestText(query, { signal });
       return results.map((r) => ({
         title: r.title,
         subtitle: r.subtitle,
-        resolve: async () => ({ label: r.title, lat: r.lat, lng: r.lng, source: 'osm' }),
+        value: r.value,
+        resolve: async () => {
+          // Picked: the text it puts in the field finds the same place next time,
+          // even with Photon down (on Nominatim it might find another).
+          rememberPlace(r.value, r);
+          return { label: r.value, lat: r.lat, lng: r.lng, source: 'osm' };
+        },
       }));
     },
 
     async geocode(text) {
-      try {
-        const [first] = await photonSearch(text, { limit: 1 });
-        return first ? { label: text, lat: first.lat, lng: first.lng, source: 'osm' } : null;
-      } catch (err) {
-        err.userMessage = 'שירות החיפוש החינמי לא זמין כרגע. כדאי לנסות שוב בעוד דקה.';
-        throw err;
-      }
+      const found = await geocodeText(text);
+      return found ? { label: text, lat: found.lat, lng: found.lng, source: 'osm' } : null;
     },
 
     route: async (a, b) => (await osrmRoutes(a, b))[0] || null,

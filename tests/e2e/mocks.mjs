@@ -48,17 +48,45 @@ const TINY_PNG = Buffer.from(
 );
 
 /**
+ * What Photon answers for ירושלים, as the real one does: the city twice (the place and
+ * its boundary, which read the same) and the street ירושלים in other towns, one of
+ * them in two pieces.
+ */
+function jerusalemFeatures(city) {
+  const feature = (lng, lat, properties) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [lng, lat] }, properties });
+  const street = (lng, lat, district, town, state) =>
+    feature(lng, lat, { osm_key: 'highway', osm_value: 'tertiary', type: 'street', name: 'ירושלים', district, city: town, state });
+  return [
+    feature(city.lng, city.lat, { osm_key: 'place', osm_value: 'city', type: 'city', name: city.name, state: city.state }),
+    feature(city.lng + 0.01, city.lat + 0.01, { osm_key: 'place', osm_value: 'city', type: 'other', name: city.name, city: city.name, state: city.state }),
+    street(34.83, 31.9595, 'נרקיסים', 'ראשון לציון', 'מחוז המרכז'),
+    street(34.8326, 31.9594, 'נרקיסים', 'ראשון לציון', 'מחוז המרכז'),
+    street(34.7486, 32.026, 'בת ים', 'בת ים', 'מחוז תל אביב'),
+  ];
+}
+
+/**
  * Install OSM mocks on a Playwright page/context. Returns a log of requests per service.
  * `failOverpass: true` makes every Overpass mirror answer 504; `failPhotonPlaces: true`
- * makes Photon's nearest-places lookup answer 503; `failTransit: true` makes
+ * makes Photon's nearest-places lookup answer 503; `failPhoton: true` makes Photon's
+ * search (autocomplete and lookups) answer 503, and Nominatim then finds the places;
+ * `failNominatim: true` makes Nominatim answer 503; `failTransit: true` makes
  * Transitous answer 500; `noTransitService: true` returns no connections;
  * `emptyWithin: meters` makes Overpass find nothing in searches up to that radius.
  */
 export async function mockOsm(
   target,
-  { failOverpass = false, failPhotonPlaces = false, failTransit = false, noTransitService = false, emptyWithin = 0 } = {},
+  {
+    failOverpass = false,
+    failPhotonPlaces = false,
+    failPhoton = false,
+    failNominatim = false,
+    failTransit = false,
+    noTransitService = false,
+    emptyWithin = 0,
+  } = {},
 ) {
-  const log = { photon: [], photonPlaces: [], osrmRoute: [], osrmTable: [], overpass: [], transit: [] };
+  const log = { photon: [], photonPlaces: [], nominatim: [], osrmRoute: [], osrmTable: [], overpass: [], transit: [] };
   // OSM ids per tag, so places of different kinds never share an id (as in OSM).
   const tagIds = new Map();
   const idBase = (tag) => {
@@ -91,21 +119,41 @@ export async function mockOsm(
     }
     const q = url.searchParams.get('q') || '';
     log.photon.push(q);
+    if (failPhoton) {
+      route.fulfill(json({ message: 'unavailable' }, 503));
+      return;
+    }
     if (url.searchParams.get('lang') !== 'default') {
       route.fulfill(json({ message: 'test mock: expected lang=default' }, 400));
       return;
     }
     const hit = lookup(q);
-    const features = hit
-      ? [
-          {
-            type: 'Feature',
-            geometry: { type: 'Point', coordinates: [hit.lng, hit.lat] },
-            properties: { name: hit.name, state: hit.state, country: 'ישראל', osm_key: 'place', osm_value: 'city' },
-          },
-        ]
-      : [];
-    route.fulfill(json({ type: 'FeatureCollection', features }));
+    const features = !hit
+      ? []
+      : hit === PLACES['ירושלים']
+        ? jerusalemFeatures(hit)
+        : [
+            {
+              type: 'Feature',
+              geometry: { type: 'Point', coordinates: [hit.lng, hit.lat] },
+              properties: { name: hit.name, state: hit.state, country: 'ישראל', osm_key: 'place', osm_value: 'city' },
+            },
+          ];
+    const limit = Number(url.searchParams.get('limit')) || features.length;
+    route.fulfill(json({ type: 'FeatureCollection', features: features.slice(0, limit) }));
+  });
+
+  // Nominatim: free-text lookups only (the app asks it while Photon is down).
+  await target.route('https://nominatim.openstreetmap.org/**', (route) => {
+    const url = new URL(route.request().url());
+    const q = url.searchParams.get('q') || '';
+    log.nominatim.push(q);
+    if (failNominatim) {
+      route.fulfill(json({ message: 'unavailable' }, 503));
+      return;
+    }
+    const hit = lookup(q);
+    route.fulfill(json(hit ? [{ lat: String(hit.lat), lon: String(hit.lng), name: hit.name, display_name: `${hit.name}, ישראל` }] : []));
   });
 
   const osrm = (route) => {

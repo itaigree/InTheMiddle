@@ -16,6 +16,12 @@ const PLACE_ZOOM = 15;
 const MIN_FRAME = 16;
 // Room above a place for its pin and name bubble (px).
 const BUBBLE_ROOM = 100;
+// The first view of the places zooms in on them (the whole trip in the corner map) when
+// that is at least this many zoom levels closer than the whole trip, where they'd pile up.
+const MIDDLE_ZOOM_GAIN = 2;
+// …but not past this, for a few places close together.
+const MIDDLE_MAX_ZOOM = 16;
+const FIT_PADDING = 40;
 
 /** The starting points' letters, and their pins' and dots' colour classes: א, ב, then a group's extra ones. */
 const LETTERS = ['א', 'ב', 'ג', 'ד', 'ה'];
@@ -132,8 +138,46 @@ export async function createLeafletMap(container, { overview } = {}) {
 
   function showAll() {
     if (!wholeBounds) return;
-    if (reducedMotion()) map.fitBounds(wholeBounds, { padding: [40, 40] });
-    else map.flyToBounds(wholeBounds, { padding: [40, 40], duration: 0.6 });
+    if (reducedMotion()) map.fitBounds(wholeBounds, { padding: [FIT_PADDING, FIT_PADDING] });
+    else map.flyToBounds(wholeBounds, { padding: [FIT_PADDING, FIT_PADDING], duration: 0.6 });
+  }
+
+  /** How far (px) the corner map reaches in from the map's right edge, with a gap. */
+  function overviewRoom() {
+    if (!overview) return 0;
+    const wasHidden = overview.hidden;
+    overview.hidden = false; // measured in the same task, so never painted
+    const room = container.getBoundingClientRect().right - overview.getBoundingClientRect().left;
+    overview.hidden = wasHidden;
+    return Math.max(0, room) + 10;
+  }
+
+  /**
+   * The first view of the places. With the whole trip in view, places around a middle
+   * far from both sides pile up in one blob: then the map shows the middle clear of the
+   * corner map, which shows the whole trip. The middle is the middle station and the
+   * places around it, up to twice the median place's distance from it: a few places
+   * further out (a reserve, a viewpoint) would pile up the rest again. Those are a
+   * zoom out away, and in the corner map.
+   */
+  function fitPlaces(list) {
+    const pad = L.point(FIT_PADDING * 2, FIT_PADDING * 2);
+    const center = L.latLng(search.midpoint.lat, search.midpoint.lng);
+    const distances = list.map((p) => center.distanceTo([p.lat, p.lng]));
+    const median = [...distances].sort((x, y) => x - y)[Math.floor((distances.length - 1) / 2)];
+    const near = list.filter((_, i) => distances[i] <= 2 * median);
+    const middle = L.latLngBounds(near.map((p) => [p.lat, p.lng])).extend(center);
+    const gain = Math.min(map.getBoundsZoom(middle, false, pad), MIDDLE_MAX_ZOOM) - map.getBoundsZoom(wholeBounds, false, pad);
+    if (gain < MIDDLE_ZOOM_GAIN) {
+      map.fitBounds(wholeBounds, { padding: [FIT_PADDING, FIT_PADDING] });
+      return;
+    }
+    map.fitBounds(middle, {
+      paddingTopLeft: [FIT_PADDING, FIT_PADDING],
+      // A station reaches half its width past its place.
+      paddingBottomRight: [Math.max(FIT_PADDING, overviewRoom() + 20), FIT_PADDING],
+      maxZoom: MIDDLE_MAX_ZOOM,
+    });
   }
 
   // The small map in the corner: the whole search zoomed out, with a frame around
@@ -261,7 +305,9 @@ export async function createLeafletMap(container, { overview } = {}) {
       });
       wholeBounds = L.latLngBounds(points.map((p) => [p.lat, p.lng]));
       map.invalidateSize();
-      map.fitBounds(wholeBounds, { padding: [40, 40] });
+      // Not animated: Leaflet ignores a zoom asked for during a zoom animation, and the
+      // places' own view (showPlaces) follows at once.
+      map.fitBounds(wholeBounds, { padding: [FIT_PADDING, FIT_PADDING], animate: false });
     },
 
     showPlaces(list, { numbering, onSelect }) {
@@ -283,7 +329,7 @@ export async function createLeafletMap(container, { overview } = {}) {
         wholeBounds = L.latLngBounds(search.points.map((p) => [p.lat, p.lng]));
         for (const p of list) wholeBounds.extend([p.lat, p.lng]);
         // Fitting ends with 'moveend', which updates the overview.
-        if (list.length) map.fitBounds(wholeBounds, { padding: [40, 40] });
+        if (list.length) fitPlaces(list);
         else updateOverview();
       }
     },
