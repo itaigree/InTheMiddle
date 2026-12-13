@@ -162,10 +162,15 @@ test('free mode: autocomplete, search, results and Leaflet map', async () => {
   assert.equal(osmLog.osrmTable.length, 1);
   assert.equal(osmLog.overpass.length, 1);
 
-  // Waze navigates to the place; Google Maps only shows it (no directions).
+  // Waze navigates to the place; Google Maps only shows it (no directions), as a pin at
+  // its coordinates, not a search for its name (which could find another of that name).
   const first = cards.first();
-  assert.match(await first.locator('.waze').getAttribute('href'), /navigate=yes/);
-  assert.match(await first.locator('.gmaps').getAttribute('href'), /^https:\/\/www\.google\.com\/maps\/search\/[^/?]+\/@[\d.]+,[\d.]+,17z$/);
+  const waze = new URL(await first.locator('.waze').getAttribute('href'));
+  assert.equal(waze.searchParams.get('navigate'), 'yes');
+  const gmaps = new URL(await first.locator('.gmaps').getAttribute('href'));
+  assert.equal(`${gmaps.origin}${gmaps.pathname}`, 'https://www.google.com/maps/search/');
+  assert.equal(gmaps.searchParams.get('api'), '1');
+  assert.equal(gmaps.searchParams.get('query'), waze.searchParams.get('ll'));
 
   // Selecting a card highlights its marker.
   await cards.nth(1).locator('.place-main').click();
@@ -193,11 +198,94 @@ function tileZooms(page) {
   return zooms;
 }
 
+/**
+ * The zoom level of the tiles the free map shows now (Leaflet puts the current level on
+ * top), or NaN while it has none. Unlike tileZooms, it sees tiles the browser already
+ * had (a zoom out and back in asks for them only once).
+ */
+const shownTileZoom = (page) =>
+  page.evaluate(() => {
+    const levels = [...document.querySelectorAll('#map .leaflet-tile-container')];
+    const top = levels.sort((x, y) => Number(y.style.zIndex) - Number(x.style.zIndex))[0];
+    const src = top?.querySelector('img.leaflet-tile')?.src;
+    return Number(src?.match(/\/(\d+)\/\d+\/\d+\.png$/)?.[1]);
+  });
+
 /** Whether `inner`'s box lies within `outer`'s. */
 async function within(inner, outer) {
   const [a, b] = [await inner.boundingBox(), await outer.boundingBox()];
   return a.x >= b.x - 1 && a.y >= b.y - 1 && a.x + a.width <= b.x + b.width + 1 && a.y + a.height <= b.y + b.height + 1;
 }
+
+/** The boxes of the map's place stations that lie within the map. */
+const stationBoxes = (page) =>
+  page.evaluate(() => {
+    const map = document.querySelector('#map').getBoundingClientRect();
+    return [...document.querySelectorAll('#map .pin-place')]
+      .map((el) => el.getBoundingClientRect())
+      .filter((r) => r.left >= map.left && r.right <= map.right && r.top >= map.top && r.bottom <= map.bottom)
+      .map(({ left, top, width, height }) => ({ left, top, width, height }));
+  });
+
+/** How many pairs of the boxes overlap by more than a third of a station. */
+function overlaps(boxes) {
+  let n = 0;
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const [a, b] = [boxes[i], boxes[j]];
+      const dx = Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left);
+      const dy = Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top);
+      if (dx > a.width / 3 && dy > a.height / 3) n++;
+    }
+  }
+  return n;
+}
+
+test('free mode: the first map view shows the places around the middle, apart, with the whole trip in a corner map', async () => {
+  const { page, errors, context } = await openApp();
+  // (Places of their own, each at its own spot: the usual mock puts several on one spot.)
+  await manyPlaces(context, 10);
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  await page.locator('#overview').waitFor({ state: 'visible' });
+  // Every place's station is in view, none on top of another (with the whole trip in
+  // view they were one blob in the middle), and none under the corner map.
+  const boxes = await stationBoxes(page);
+  assert.equal(boxes.length, await page.locator('#map .pin-place').count());
+  assert.equal(overlaps(boxes), 0);
+  const corner = await page.locator('#overview').boundingBox();
+  assert.ok(boxes.every((b) => b.left + b.width <= corner.x), 'a station under the corner map');
+  // The sides are off the big map, and on the corner map, with the places and the route.
+  assert.equal(await within(page.locator('#map .pin-a'), page.locator('#map')), false);
+  assert.equal(await page.locator('#overview .dot-a').count(), 1);
+  assert.equal(await page.locator('#overview .dot-b').count(), 1);
+  assert.equal(await page.locator('#overview .dot-place').count(), boxes.length);
+  // Its button shows the whole trip, and the corner map goes.
+  await page.locator('#overview .overview-button').click();
+  await page.locator('#overview').waitFor({ state: 'hidden' });
+  assert.ok(await within(page.locator('#map .pin-a'), page.locator('#map')));
+  assert.ok(await within(page.locator('#map .pin-b'), page.locator('#map')));
+  // A kind of places chosen in the list: the map shows those around the middle again.
+  await page.locator('#result-filters .filter-chip', { hasText: 'פארקים' }).click();
+  await page.locator('#overview').waitFor({ state: 'visible' });
+  assert.equal(overlaps(await stationBoxes(page)), 0);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('free mode: a short trip, whose places are apart with both sides in view, shows the whole trip', async () => {
+  // Two points 3 km apart (as a link gives them): the places spread over much of the trip.
+  const query = `?${new URLSearchParams({ a: 'תל אביב', all: '32.0853,34.7818', b: 'רמת גן', bll: '32.0853,34.8118' })}`;
+  const { page, errors, context } = await openApp({ query });
+  await page.locator('#map .pin-place').first().waitFor({ timeout: 20000 });
+  await page.waitForTimeout(500);
+  assert.ok(await within(page.locator('#map .pin-a'), page.locator('#map')));
+  assert.ok(await within(page.locator('#map .pin-b'), page.locator('#map')));
+  assert.equal(await page.locator('#overview').isVisible(), false);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
 
 test('free mode: a place picked in the list is zoomed in on, with the whole search in a corner map', async () => {
   const { page, errors, context } = await openApp();
@@ -205,15 +293,20 @@ test('free mode: a place picked in the list is zoomed in on, with the whole sear
   await pickSuggestion(page, 'b', 'תל אביב');
   await search(page);
   const overview = page.locator('#overview');
-  // The map shows the whole search: no corner map yet.
-  assert.equal(await overview.isVisible(), false);
+  // The map shows the whole search: no corner map.
+  await page.locator('#overview .overview-button').click();
+  await overview.waitFor({ state: 'hidden' });
+  await page.waitForTimeout(800); // the zoom out has ended
+  assert.ok((await shownTileZoom(page)) < 15);
 
-  const zooms = tileZooms(page);
   await page.locator('#place-list .place-card').nth(1).locator('.place-main').click();
   await overview.waitFor({ state: 'visible' });
-  // Street level, with the place on the map and its name up.
+  // Street level, with the place on the map and its name up. (The corner map shows as the
+  // zoom ends, a moment before the street-level tiles are up.)
   await page.waitForFunction(() => document.querySelector('#map .leaflet-popup'));
-  assert.ok(Math.max(...zooms) >= 15, zooms.join(','));
+  let zoom;
+  for (let i = 0; i < 30 && !((zoom = await shownTileZoom(page)) >= 15); i++) await page.waitForTimeout(100);
+  assert.ok(zoom >= 15, `tiles of zoom ${zoom}`);
   assert.ok(await within(page.locator('#map .pin-place.is-active'), page.locator('#map')));
   // The corner map: both sides, the middle, the places (the picked one marked), the route and a frame.
   assert.ok(await page.locator('#overview .overview-map.leaflet-container').count());
@@ -308,13 +401,13 @@ test('phone: a place picked in the list comes up under the map, with all its lin
   await picked.waitFor({ state: 'visible' });
   assert.equal(await picked.locator('.place-name').textContent(), name);
   assert.match(await picked.locator('.waze').getAttribute('href'), /navigate=yes/);
-  // Once the page has scrolled: the pinned header, the result chips right under it,
-  // then the map (shorter, to make room), and all the card's links under it
-  // (Waze, then Google Maps and share), all on one screen.
+  // Once the page has scrolled: the pinned header, the map right under it (shorter, to
+  // make room), and all the card's links under it (Waze, then Google Maps and share),
+  // all on one screen.
   await page.waitForFunction(() => {
     const header = document.querySelector('.app-header').getBoundingClientRect();
-    const chips = document.querySelector('#result-filters').getBoundingClientRect();
-    return Math.abs(header.top) < 1 && Math.abs(chips.top - header.bottom) < 24;
+    const map = document.querySelector('.map-wrap').getBoundingClientRect();
+    return Math.abs(header.top) < 1 && Math.abs(map.top - header.bottom) < 24;
   });
   const [mapTop, mapBottom, wazeBottom, linksBottom] = await page.evaluate(() => [
     document.querySelector('.map-wrap').getBoundingClientRect().top,
@@ -396,11 +489,11 @@ test('phone: a shared place opens the app on that place, with the rest of the li
   await page.locator('#overview').waitFor({ state: 'visible' });
   await page.waitForFunction(() => document.querySelector('#map .leaflet-popup'));
   assert.match(await page.locator('#map .leaflet-popup').textContent(), new RegExp(name));
-  // Scrolled as for a place picked in the list: the map, and the card's links under it, on one screen.
+  // Scrolled as for a place picked in the list: the map under the header, and the card's links under it, on one screen.
   await page.waitForFunction(() => {
     const header = document.querySelector('.app-header').getBoundingClientRect();
-    const chips = document.querySelector('#result-filters').getBoundingClientRect();
-    return Math.abs(header.top) < 1 && Math.abs(chips.top - header.bottom) < 24;
+    const map = document.querySelector('.map-wrap').getBoundingClientRect();
+    return Math.abs(header.top) < 1 && Math.abs(map.top - header.bottom) < 24;
   });
   const [mapBottom, linksBottom] = await page.evaluate(() => [
     document.querySelector('.map-wrap').getBoundingClientRect().bottom,
@@ -558,7 +651,8 @@ test('free results travel as they are: a shared place opens them without searchi
   await picked.waitFor({ state: 'visible', timeout: 20000 });
   assert.equal(await picked.locator('.place-name').textContent(), name);
   assert.equal(freeRequests(osmLog), 0);
-  // A search of one's own runs as usual.
+  // A search of one's own runs as usual, from the form (folded away under the results on a phone).
+  await page.locator('#trip').click();
   await page.locator('#submit').click();
   await page.waitForFunction(() => !/ששותפו איתך/.test(document.getElementById('status').textContent));
   await page.locator('#place-list .place-card').first().waitFor();
@@ -954,6 +1048,60 @@ test('typing without picking a suggestion still works (free-text lookup)', async
   await context.close();
 });
 
+test('free mode, Photon down: typed places are found on Nominatim, and places found before are still suggested', async () => {
+  const { page, context, osmLog, errors } = await openApp({ osm: { failPhoton: true } });
+  // While typing: no suggestions from the services (Nominatim may not be asked while typing).
+  await page.locator('#input-a').fill('חיפה');
+  await page.locator('#list-a .s-empty', { hasText: 'אין כרגע הצעות' }).waitFor();
+  await page.locator('#input-b').fill('תל אביב');
+  // Searching with the typed names still works: Nominatim finds them.
+  await search(page);
+  assert.ok((await page.locator('#place-list .place-card').count()) > 0);
+  assert.deepEqual(osmLog.nominatim.sort(), ['חיפה', 'תל אביב']);
+  // Photon was asked once, then left to rest: the second name went straight to Nominatim.
+  assert.equal(osmLog.photon.length, 1);
+  // Places found before are suggested while Photon is down, and found again without asking anyone.
+  await page.locator('#trip').click(); // back to the form
+  await page.locator('#input-a').fill('חי');
+  const option = page.locator('#list-a [role="option"]:not(.s-empty)').first();
+  await option.waitFor();
+  assert.equal(await option.locator('.s-title').textContent(), 'חיפה');
+  await option.click();
+  await page.locator('#submit').click();
+  await page.locator('#submit:not([disabled])').waitFor({ timeout: 20000 });
+  assert.equal(osmLog.nominatim.length, 2);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('free mode, Photon and Nominatim both down: the search says the free search service is down', async () => {
+  const { page, context } = await openApp({ osm: { failPhoton: true, failNominatim: true } });
+  await page.locator('#input-a').fill('חיפה');
+  await page.locator('#input-b').fill('תל אביב');
+  await page.locator('#submit').click();
+  await page.locator('#status[data-kind="error"]').waitFor({ timeout: 20000 });
+  assert.match(await page.locator('#status').textContent(), /שירות החיפוש החינמי לא זמין כרגע/);
+  await context.close();
+});
+
+test('autocomplete lists each place once, and a street named like a city says it is a street', async () => {
+  const { page, context } = await openApp();
+  await page.locator('#input-a').fill('ירושלים');
+  await page.locator('#list-a [role="option"]').nth(2).waitFor();
+  const options = await page.locator('#list-a [role="option"]').evaluateAll((els) =>
+    els.map((el) => [el.querySelector('.s-title').textContent, el.querySelector('.s-sub')?.textContent || '']),
+  );
+  assert.deepEqual(options, [
+    ['ירושלים', 'מחוז ירושלים'],
+    ['ירושלים', 'רחוב · נרקיסים, ראשון לציון, מחוז המרכז'],
+    ['ירושלים', 'רחוב · בת ים, מחוז תל אביב'],
+  ]);
+  // A street goes into the field with its town, so the trip doesn't read as the city.
+  await page.locator('#list-a [role="option"]').nth(1).click();
+  assert.equal(await page.locator('#input-a').inputValue(), 'ירושלים, ראשון לציון');
+  await context.close();
+});
+
 test('unknown place shows a helpful error', async () => {
   const { page, context } = await openApp();
   await page.locator('#input-a').fill('חיפה');
@@ -974,6 +1122,34 @@ test('empty form shows validation errors', async () => {
   await page.locator('#submit').click();
   await page.locator('#status[data-kind="error"]').waitFor();
   assert.match(await page.locator('#status').textContent(), /חסרה נקודת יציאה א׳/);
+  await context.close();
+});
+
+test('a "missing starting point" error says what is still missing, and goes once nothing is', async () => {
+  const { page, context, errors } = await openApp();
+  await page.locator('#submit').click();
+  await page.locator('#status[data-kind="error"]').waitFor();
+  assert.match(await page.locator('#status').textContent(), /חסרה נקודת יציאה א׳.*חסרה נקודת יציאה ב׳/);
+  // Typing in א: only ב is missing now.
+  await page.locator('#input-a').fill('חיפה');
+  await page.waitForFunction(() => !/א׳/.test(document.querySelector('#status').textContent));
+  assert.match(await page.locator('#status').textContent(), /^חסרה נקודת יציאה ב׳\.$/);
+  assert.equal(await page.locator('#input-a').getAttribute('aria-invalid'), null);
+  // Picking a suggestion for ב (no typing event of its own): the error goes, before any click.
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await page.locator('#status').waitFor({ state: 'hidden' });
+  // Emptied again: it doesn't come back until the next search.
+  await page.locator('#input-b').fill('');
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('#status').isVisible(), false);
+  // No kind of place chosen: the error goes once one is.
+  await pickSuggestion(page, 'b', 'תל אביב');
+  for (const box of await page.locator('#category-chips input').all()) await box.uncheck({ force: true });
+  await page.locator('#submit').click();
+  assert.match(await page.locator('#status').textContent(), /לפחות סוג מקום אחד/);
+  await page.locator('#category-chips input').first().check({ force: true });
+  await page.locator('#status').waitFor({ state: 'hidden' });
+  assert.deepEqual(errors, []);
   await context.close();
 });
 
@@ -1260,6 +1436,7 @@ test('phones: searching from the keyboard puts the keyboard away, unless a field
   assert.notEqual(await focused(), 'input-b');
   await page.waitForFunction(() => !document.getElementById('submit').disabled, null, { timeout: 20000 });
   // A field is missing: the keyboard stays up for typing it.
+  await page.locator('#trip').click(); // the form, folded away under the results
   await page.locator('#input-a').fill('');
   await page.locator('#input-b').focus();
   await page.locator('#input-b').press('Enter');
@@ -1279,9 +1456,10 @@ test('phones: searching from the keyboard puts the keyboard away, unless a field
   await desktop.context.close();
 });
 
-test('a narrow desktop window (no touch): searching from the keyboard keeps the focus in the field', async () => {
+test('a narrow desktop window (no touch): searching from the keyboard folds the form, and focus goes to the trip that unfolds it', async () => {
   // A window snapped to half the screen, or zoomed to 200%: the phone layout, but a
-  // hardware keyboard and a mouse, so there is no on-screen keyboard to put away.
+  // hardware keyboard and a mouse. The form folds away as on a phone; the focus isn't
+  // lost with the field, it goes to the trip in the header, the way back to the form.
   const { page, context, errors } = await openApp({
     viewport: { width: 640, height: 450 },
     contextOptions: { hasTouch: false, isMobile: false },
@@ -1292,7 +1470,93 @@ test('a narrow desktop window (no touch): searching from the keyboard keeps the 
   await page.locator('#input-b').press('Escape');
   await page.locator('#input-b').press('Enter');
   await page.locator('#place-list .place-card').first().waitFor({ timeout: 20000 });
-  assert.equal(await page.evaluate(() => document.activeElement?.id), 'input-b');
+  assert.equal(await page.locator('#search-form').isVisible(), false);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'trip');
+  await page.keyboard.press('Enter');
+  await page.locator('#input-b').waitFor({ state: 'visible' });
+  // Widened to the desktop layout, the form is beside the results anyway.
+  await page.locator('#input-b').press('Enter');
+  await page.locator('#search-form').waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.locator('#search-form').waitFor({ state: 'visible' });
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+/**
+ * Overpass with `count` cafés and as many parks around the middle, the cafés with an
+ * address and hours (open now or closed on Shabbat), the parks with an address only.
+ */
+async function manyPlaces(context, count) {
+  await context.route('https://overpass-api.de/**', (route) => {
+    const body = new URLSearchParams(route.request().postData() || '').get('data') || '';
+    const [, lat, lng] = body.match(/around:\d+,([\d.]+),([\d.]+)/).map(Number);
+    const elements = [];
+    for (let k = 0; k < count; k++) {
+      const at = { lat: lat + (k % 5) * 0.002 - 0.004, lon: lng + Math.floor(k / 5) * 0.002 - 0.004 };
+      const address = { 'addr:street': 'הרצל', 'addr:housenumber': String(k + 1), 'addr:city': 'נתניה' };
+      const hours = k % 2 ? '24/7' : 'Su-Th 07:00-23:00; Fr 07:00-14:00; Sa off';
+      if (body.includes('cafe')) elements.push({ type: 'node', id: 7000 + k, ...at, tags: { amenity: 'cafe', name: `בית קפה ${k + 1}`, opening_hours: hours, ...address } });
+      if (body.includes('park')) elements.push({ type: 'node', id: 8000 + k, lat: at.lat + 0.001, lon: at.lon, tags: { leisure: 'park', name: `גינה ${k + 1}`, ...address } });
+    }
+    route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ elements }) });
+  });
+}
+
+test('more places than the list holds: the counts say so, and "show more" lists the rest', async () => {
+  const { page, context, errors } = await openApp();
+  await manyPlaces(context, 13);
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  const cards = page.locator('#place-list .place-card');
+  assert.match(await page.locator('#results-summary').textContent(), /מצאנו 26 מקומות/);
+  assert.match(await page.locator('#result-filters .filter-chip').first().textContent(), /הכל\s*\(26\)/);
+  assert.equal(await cards.count(), 20);
+  const more = page.locator('#show-more');
+  assert.equal(await more.textContent(), 'עוד 6 מקומות');
+  // A place picked before stays picked.
+  await cards.nth(2).locator('.place-main').click();
+  const names = await page.locator('#place-list .place-name').allTextContents();
+  await more.click();
+  assert.equal(await cards.count(), 26);
+  assert.equal(await more.isVisible(), false);
+  // The places listed first keep their place and number; the rest come after them.
+  assert.deepEqual((await page.locator('#place-list .place-name').allTextContents()).slice(0, 20), names);
+  assert.equal(await cards.nth(25).locator('.place-rank').textContent(), '26');
+  assert.equal(await page.locator('#map .pin-place').count(), 26);
+  assert.ok(await cards.nth(2).evaluate((el) => el.classList.contains('is-active')));
+  // Focus goes on to the first place just listed.
+  assert.equal(await page.evaluate(() => document.activeElement.closest('.place-card')?.querySelector('.place-rank').textContent), '21');
+  // A kind of places chosen: its first ones again, with its own count.
+  await page.locator('#result-filters .filter-chip', { hasText: 'בתי קפה' }).click();
+  assert.equal(await cards.count(), 13);
+  assert.equal(await more.isVisible(), false);
+  await page.locator('#result-filters .filter-chip', { hasText: 'הכל' }).click();
+  assert.equal(await cards.count(), 20);
+  assert.equal(await more.textContent(), 'עוד 6 מקומות');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('a row of the list never ends (or starts) in a dot, and screen readers hear no dots', async () => {
+  const { page, context, errors } = await openApp({ viewport: { width: 500, height: 900 } });
+  await manyPlaces(context, 6);
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  // What each row's details line shows: the address is held back until the row is picked.
+  const lines = await page.locator('#place-list .place-card:not(.is-active) .place-meta').evaluateAll((metas) => metas.map((m) => m.innerText.replace(/\s+/g, ' ').trim()));
+  assert.ok(lines.length >= 10);
+  for (const line of lines) assert.doesNotMatch(line, /^·|·$/, line);
+  assert.ok(lines.some((l) => /^בית קפה ·\s*(פתוח עכשיו|סגור עכשיו)/.test(l)), lines.join(' | '));
+  assert.ok(lines.includes('פארק'), lines.join(' | '));
+  // Picked, its address shows, after a dot.
+  await page.locator('#place-list .place-card').first().locator('.place-main').click();
+  assert.match(await page.locator('#place-list .place-card.is-active .place-meta').innerText(), /·\s*הרצל \d+, נתניה$/);
+  // The dots are for the eye only.
+  const snapshot = await page.locator('#place-list').ariaSnapshot();
+  assert.doesNotMatch(snapshot, /·/);
   assert.deepEqual(errors, []);
   await context.close();
 });
@@ -1522,21 +1786,44 @@ test('Google error screen appearing late in a search: the search is redone on Op
   await context.close();
 });
 
-test('phones, free mode: the first search scrolls to the results, under the pinned header', async () => {
-  const { page, context } = await openApp({ viewport: { width: 390, height: 844 } });
+test('phones, free mode: after a search the form folds away and the results start under the pinned header, chips with the list', async () => {
+  const { page, context, errors } = await openApp({ viewport: { width: 500, height: 900 } });
   await pickSuggestion(page, 'a', 'חיפה');
   await pickSuggestion(page, 'b', 'תל אביב');
   await search(page);
   await page.waitForTimeout(900); // smooth scroll
-  const [headerTop, headerBottom, chipsTop, mapTop] = await page.evaluate(() =>
-    ['.app-header', '#result-filters', '.map-wrap'].flatMap((s, i) => {
-      const r = document.querySelector(s).getBoundingClientRect();
-      return i === 0 ? [r.top, r.bottom] : [r.top];
-    }),
-  );
-  assert.ok(Math.abs(headerTop) < 1, `header top at ${headerTop}px`);
-  assert.ok(Math.abs(chipsTop - headerBottom) < 24, `chips at ${chipsTop}px, header ends at ${headerBottom}px`);
-  assert.ok(mapTop > chipsTop && mapTop < 250, `map top at ${mapTop}px`);
+  // The form is out of the way: the trip in the header stands for it.
+  assert.equal(await page.locator('#search-form').isVisible(), false);
+  assert.equal(await page.locator('#trip').getAttribute('aria-expanded'), 'false');
+  const top = (selector) => page.locator(selector).evaluate((el) => el.getBoundingClientRect().top);
+  const headerBottom = await page.locator('.app-header').evaluate((el) => el.getBoundingClientRect().bottom);
+  assert.ok(Math.abs(await top('.app-header')) < 1, 'the header is pinned to the top');
+  // The map right under the header; then the heading, the summary, the chips and the list, together.
+  const mapTop = await top('.map-wrap');
+  assert.ok(Math.abs(mapTop - headerBottom) < 24, `map at ${mapTop}px, header ends at ${headerBottom}px`);
+  const order = await Promise.all(['.map-wrap', '#results-title', '#results-summary', '#result-filters', '#place-list'].map(top));
+  assert.deepEqual([...order].sort((x, y) => x - y), order, order.join(' < '));
+  // The heading and chips are on the first screen with the map.
+  assert.ok((await page.locator('#result-filters').boundingBox()).y < 900);
+  // The trip brings the form back, at the top.
+  await page.locator('#trip').click();
+  await page.locator('#input-a').waitFor({ state: 'visible' });
+  await page.waitForFunction(() => window.scrollY === 0);
+  assert.equal(await page.locator('#trip').getAttribute('aria-expanded'), 'true');
+  // Searching again from it folds it again.
+  await page.locator('#submit').click();
+  await page.locator('#search-form').waitFor({ state: 'hidden' });
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('desktop: the form stays beside the results, and the chips are under the results heading', async () => {
+  const { page, context } = await openApp();
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  assert.ok(await page.locator('#search-form').isVisible());
+  assert.equal(await page.locator('#results-summary + #result-filters').count(), 1);
   await context.close();
 });
 
@@ -1824,7 +2111,9 @@ test('phones: a re-run after the Google map broke shows the results on screen ag
   await pickSuggestion(page, 'a', 'חיפה');
   await pickSuggestion(page, 'b', 'תל אביב');
   await search(page);
-  // A later search that fails leaves these results on screen.
+  // A later search that fails leaves these results on screen. (The trip in the
+  // header brings back the form, folded away once the results showed.)
+  await page.locator('#trip').click();
   await page.locator('#input-b').fill('מקום שלא קיים');
   await page.locator('#submit').click();
   await page.locator('#status[data-kind="error"]').waitFor();

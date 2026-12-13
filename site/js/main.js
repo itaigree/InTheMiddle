@@ -6,7 +6,7 @@ import { loadGreenLine, beyondGreenLine } from './core/green-line.js';
 import { findMiddle } from './core/search.js';
 import { findGroupMiddle, MAX_POINTS } from './core/group.js';
 import { pickTop, rerankPlaces } from './core/ranking.js';
-import { formatDistance, formatDuration } from './core/format.js';
+import { formatDistance, formatDuration, formatCount } from './core/format.js';
 import { getGoogleBlock, setGoogleBlock } from './core/availability.js';
 import { makeSnapshot, parseSnapshot, snapshotToSearch, newSnapshotKey, MAX_SNAPSHOT_BYTES } from './core/snapshot.js';
 import { ProviderUnavailableError } from './providers/errors.js';
@@ -26,6 +26,7 @@ const $ = (id) => document.getElementById(id);
  */
 const shareStore = createShareStore(config);
 
+/** Places listed at first; "show more" lists the rest, so the list holds as many as the counts say. */
 const RESULTS_LIMIT = 20;
 const MY_LOCATION_LABEL = 'המיקום שלי';
 /** What a shared link calls the sender's "my location" (it isn't the recipient's location). */
@@ -397,6 +398,7 @@ function setupSide(key) {
     fetchSuggestions: (query, signal) => withProvider((p) => p.suggest(query, { signal })),
     onSelect: (suggestion) => {
       side.input.removeAttribute('aria-invalid');
+      recheckForm();
       side.geo = null;
       const value = suggestion.value ?? suggestion.title;
       const token = {};
@@ -480,8 +482,10 @@ function locate(key, button) {
         source: 'device',
       });
       // Clear an error (e.g. an earlier "couldn't get your location"), not a notice about
-      // the results on screen or the progress of a search that is still running.
-      if (showingError()) hideStatus();
+      // the results on screen or the progress of a search that is still running. A
+      // "something is missing" error says what still is, if anything.
+      if (showingProblems) recheckForm();
+      else if (showingError()) hideStatus();
     },
     () => {
       if (!done()) return;
@@ -529,6 +533,7 @@ function removePoint(key) {
   delete sides[key];
   extraKeys = extraKeys.filter((k) => k !== key);
   updateExtraPoints();
+  recheckForm();
   $('add-point').focus();
 }
 
@@ -568,6 +573,7 @@ $('swap').addEventListener('click', () => {
     setMode(key, from.mode);
   }
   for (const key of ['a', 'b']) locateButton(key).classList.remove('is-busy');
+  recheckForm();
 });
 
 const departureChoice = $('departure-choice');
@@ -636,10 +642,17 @@ function updateOptionsSummary() {
 // Typing a time fires `input`; everything else in the form fires `change`.
 $('search-form').addEventListener('change', updateOptionsSummary);
 departureInput.addEventListener('input', updateOptionsSummary);
+// Typing in a field, or choosing a kind of place, may fill in what an error said was missing.
+$('search-form').addEventListener('input', recheckForm);
+$('search-form').addEventListener('change', recheckForm);
 
 // ------------------------------------------------------------------- status
 
+/** The status says what the form is missing (validateForm), and goes once it isn't. */
+let showingProblems = false;
+
 function showStatus(kind, message, details = []) {
+  showingProblems = false;
   const box = $('status');
   box.dataset.kind = kind;
   box.replaceChildren();
@@ -667,7 +680,24 @@ function showStatus(kind, message, details = []) {
 }
 
 function hideStatus() {
+  showingProblems = false;
   $('status').hidden = true;
+}
+
+function showProblems(problems) {
+  showStatus('error', problems.join(' '));
+  showingProblems = true;
+}
+
+/**
+ * The form changed under a "something is missing" error: it says what is still
+ * missing, and goes once nothing is (not at the next click on search).
+ */
+function recheckForm() {
+  if (!showingProblems || $('status').hidden) return;
+  const problems = validateForm({ mark: false });
+  if (!problems.length) hideStatus();
+  else if (problems.join(' ') !== $('status').textContent) showProblems(problems);
 }
 
 /** An error on screen (e.g. the user's own failed search), which a re-run they didn't ask for leaves alone. */
@@ -691,6 +721,8 @@ function toast(message) {
 let searchSeq = 0;
 let lastResult = null;
 let activeFilter = 'all';
+/** "Show more" was pressed: the list holds every place of its filter, not just the first RESULTS_LIMIT. */
+let listExpanded = false;
 /** Places allowed to show a (billed) Google photo for the result on screen. */
 let photoIds = new Set();
 /** What the list currently shows, so the map can be drawn to match once it's ready. */
@@ -730,11 +762,12 @@ async function resolveEndpoint(endpoint, provider) {
   return found ? { ...found, label: endpoint.text } : null;
 }
 
-function validateForm() {
+/** What keeps the form from searching, in words. `mark`: mark the empty fields too. */
+function validateForm({ mark = true } = {}) {
   const problems = [];
   sideKeys().forEach((key, i) => {
     if (sides[key].input.value.trim()) return;
-    sides[key].input.setAttribute('aria-invalid', 'true');
+    if (mark) sides[key].input.setAttribute('aria-invalid', 'true');
     // An extra point can just as well go.
     problems.push(`חסרה נקודת יציאה ${SIDE_LETTERS[i]}׳${i >= 2 ? ' (או שאפשר להסיר אותה)' : ''}.`);
   });
@@ -762,7 +795,7 @@ async function runSearch({ request = null, redo = false, background = false, pic
   if (!request) {
     const problems = validateForm();
     if (problems.length) {
-      showStatus('error', problems.join(' '));
+      showProblems(problems);
       return;
     }
   }
@@ -777,7 +810,7 @@ async function runSearch({ request = null, redo = false, background = false, pic
     const problems = validateForm();
     if (problems.length) {
       setBusy(false);
-      showStatus('error', problems.join(' '));
+      showProblems(problems);
       if (shownNeedsRedo) redoShownSearch();
       return;
     }
@@ -902,7 +935,7 @@ async function runSearch({ request = null, redo = false, background = false, pic
     history.replaceState({ search: searchLink(result.query, { own: true, place: pick }) }, '');
     // A re-run doesn't scroll away from a field the user is typing in, or to an error it leaves on screen.
     const typing = sideKeys().some((key) => sides[key].input === document.activeElement);
-    await showResult(result.res, result.provider, { scroll: !(background && (typing || quiet())), status: !quiet(), pick });
+    await showResult(result.res, result.provider, { scroll: !(background && (typing || quiet())), status: !quiet(), pick, fold: !background });
   } catch (err) {
     if (seq !== searchSeq) return;
     console.error(err);
@@ -1053,14 +1086,55 @@ function onMap(fn) {
   }
 }
 
+/** Every place the list can hold with the filter chosen (what its chip counts). */
+function filteredPlaces() {
+  if (!lastResult) return [];
+  return activeFilter === 'all' ? lastResult.places : lastResult.places.filter((p) => p.category === activeFilter);
+}
+
+/**
+ * The places listed: the first RESULTS_LIMIT (all of them: a few of each kind first),
+ * and once "show more" was pressed, the rest after them in their order, so the
+ * places already listed keep their numbers.
+ */
 function displayedPlaces() {
   if (!lastResult) return [];
+  const pool = filteredPlaces();
+  let first;
   if (activeFilter !== 'all') {
-    return lastResult.places.filter((p) => p.category === activeFilter).slice(0, RESULTS_LIMIT);
+    first = pool.slice(0, RESULTS_LIMIT);
+  } else {
+    const perCategory = Math.max(4, Math.ceil(RESULTS_LIMIT / Math.max(1, lastResult.categories.length)) + 2);
+    first = pickTop(pool, { limit: RESULTS_LIMIT, perCategory });
   }
-  const perCategory = Math.max(4, Math.ceil(RESULTS_LIMIT / Math.max(1, lastResult.categories.length)) + 2);
-  return pickTop(lastResult.places, { limit: RESULTS_LIMIT, perCategory });
+  if (!listExpanded) return first;
+  const listed = new Set(first.map((p) => p.id));
+  return [...first, ...pool.filter((p) => !listed.has(p.id))];
 }
+
+/** "Show more" under the list, saying how many more there are, while there are. */
+function updateShowMore(listedCount) {
+  const more = filteredPlaces().length - listedCount;
+  const button = $('show-more');
+  button.hidden = more <= 0;
+  button.textContent = more === 1 ? 'עוד מקום אחד' : `עוד ${formatCount(more)} מקומות`;
+}
+
+$('show-more').addEventListener('click', () => {
+  const before = shown.places.length;
+  const active = $('place-list').querySelector('.place-card.is-active')?.dataset.placeId;
+  listExpanded = true;
+  renderList();
+  // A place picked before stays picked, where it is; the map stays on it.
+  const still = active && shown.places.find((p) => p.id === active);
+  if (still) {
+    setActiveCard($('place-list'), still.id);
+    if (isPhone()) showPicked(still);
+    onMap((map) => map.highlight(still.id, { focus: false }));
+  }
+  // Focus goes on to the first place just listed (the button is gone).
+  $('place-list').children[before]?.querySelector('.place-main')?.focus({ preventScroll: true });
+});
 
 function renderList() {
   showPicked(null);
@@ -1069,6 +1143,7 @@ function renderList() {
   shown = { places, numbering };
   renderFilters($('result-filters'), lastResult.places, activeFilter, (id) => {
     activeFilter = id;
+    listExpanded = false;
     renderList();
   });
   renderPlaces($('place-list'), $('place-card-template'), places, {
@@ -1082,6 +1157,7 @@ function renderList() {
     onSelect: selectPlace,
     onShare: sharePlace,
   });
+  updateShowMore(places.length);
   onMap((map) => map.showPlaces(places, { numbering, onSelect: selectPlace }));
 }
 
@@ -1114,26 +1190,38 @@ function showTrip({ a, b, all }) {
   document.body.classList.add('has-results');
 }
 
-// The result chips sit above the map on phones, and under the results heading on wider screens.
-const wideScreen = matchMedia('(min-width: 960px)');
-function placeResultFilters() {
-  if (wideScreen.matches) $('results-summary').after($('result-filters'));
-  else document.querySelector('.status-region').after($('result-filters'));
+/**
+ * Phones, once a search shows its results: the form folds away, and the trip in the
+ * pinned header (which says what was searched) is the way back to it.
+ */
+function foldForm(fold) {
+  const form = $('search-form');
+  // Focus doesn't stay on a field (or the search button) that is going out of sight.
+  if (fold && form.contains(document.activeElement)) $('trip').focus({ preventScroll: true });
+  document.body.classList.toggle('form-folded', fold);
+  $('trip').setAttribute('aria-expanded', String(!fold));
 }
-wideScreen.addEventListener('change', placeResultFilters);
-placeResultFilters();
+
+// A window widened past the phone layout shows the form beside the results anyway.
+matchMedia('(min-width: 960px)').addEventListener('change', (e) => {
+  if (e.matches && document.body.classList.contains('form-folded')) foldForm(false);
+});
 
 // The trip in the header is the way back to the search form.
-$('trip').addEventListener('click', () => window.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }));
+$('trip').addEventListener('click', () => {
+  foldForm(false);
+  window.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+});
 
 /**
  * Show a search's results. `pick`: the id of a place to open them on, picked as
  * its sender had it (a shared place link).
  */
-async function showResult(result, provider, { scroll = true, status = true, pick = null } = {}) {
+async function showResult(result, provider, { scroll = true, status = true, pick = null, fold = true } = {}) {
   lastResult = result;
   shownProvider = provider;
   activeFilter = 'all';
+  listExpanded = false;
   // Photos are billed per image: allow them for the first few places of this
   // result only, however the list is filtered later.
   photoIds = new Set(displayedPlaces().slice(0, MAX_PHOTOS).map((p) => p.id));
@@ -1152,10 +1240,15 @@ async function showResult(result, provider, { scroll = true, status = true, pick
   const listed = () => displayedPlaces().some((p) => p.id === picked.id);
   if (picked && !listed()) {
     // Left out of the whole list (its sender had its kind of places chosen): the
-    // list of its kind, as the sender saw it.
+    // list of its kind, as the sender saw it; or further down the whole list (its
+    // sender pressed "show more").
     activeFilter = picked.category;
     if (!listed()) {
       activeFilter = 'all';
+      listExpanded = true;
+    }
+    if (!listed()) {
+      listExpanded = false;
       picked = null;
     }
   }
@@ -1175,6 +1268,8 @@ async function showResult(result, provider, { scroll = true, status = true, pick
   // Show the map box right away (it fills in when the map is ready), so the
   // phone layout has something to scroll to on the first search.
   document.body.classList.add('has-map');
+  // The search the user made (not a re-run they didn't ask for): its results take the form's place.
+  if (scroll && fold && isPhone()) foldForm(true);
   if (picked) {
     // Picked as from the list: its card marked (under the map on phones) and
     // scrolled to; the map zooms in on it once it's drawn.
@@ -1229,10 +1324,9 @@ function selectPlace(place, { from, scroll = true }) {
   if (phone && scroll && from !== 'map') scrollIntoPlace(resultsTop());
 }
 
-/** Where the results begin on a phone: their category chips, or the map when there are none. */
+/** Where the results begin on a phone: the map (the list and its chips come under it). */
 function resultsTop() {
-  const filters = $('result-filters');
-  return filters.hidden ? document.querySelector('.map-wrap') : filters;
+  return document.querySelector('.map-wrap');
 }
 
 /**
@@ -1278,8 +1372,8 @@ const PICKED_MAP_MIN = 200;
 const PICKED_BOTTOM_GAP = 8;
 
 /**
- * Phones, with a place picked: the result chips, the map and the picked card with
- * all its links (Waze, Google Maps, share) on one screen, without scrolling. When
+ * Phones, with a place picked: the map and the picked card with all its links
+ * (Waze, Google Maps, share) on one screen, without scrolling. When
  * they don't fit, the map gets shorter, down to PICKED_MAP_MIN. The card's height
  * depends on the place (an address, a photo) and on the phone's text size, so it's
  * measured, and again whenever it changes (a photo that loads, a turned phone).
@@ -1292,7 +1386,7 @@ function fitPickedMap() {
   wrap.style.removeProperty('min-height');
   const top = resultsTop();
   if (isPhone() && !box.hidden && top) {
-    // Where the chips land when scrolled to (under the pinned header), down to the card's end.
+    // Where the map lands when scrolled to (under the pinned header), down to the card's end.
     const margin = parseFloat(getComputedStyle(top).scrollMarginTop) || 0;
     const end = margin + box.getBoundingClientRect().bottom - top.getBoundingClientRect().top + PICKED_BOTTOM_GAP;
     const over = end - window.innerHeight;

@@ -183,6 +183,21 @@ function starIcon() {
   return svg;
 }
 
+/**
+ * One more detail on a place's line ("בית קפה · פתוח עכשיו"). The dot before it is its
+ * own: it goes wherever the detail goes (a row hides the address until it's picked),
+ * so no row ends in a dot, and screen readers skip it. An empty detail adds nothing.
+ */
+export function addMeta(meta, node) {
+  if (!node?.textContent.trim()) return;
+  if (meta.childElementCount) {
+    const dot = el('span', 'meta-sep', '·');
+    dot.setAttribute('aria-hidden', 'true');
+    node.prepend(dot);
+  }
+  meta.append(node);
+}
+
 function openText(place) {
   if (place.openNow === true) return el('span', 'open', 'פתוח עכשיו');
   if (place.openNow === false) return el('span', 'closed', 'סגור עכשיו');
@@ -225,21 +240,18 @@ export function renderPlaces(list, template, places, { modeA, modeB, modes, labe
     node.querySelector('.place-name').textContent = place.name;
 
     const meta = node.querySelector('.place-meta');
-    meta.append(el('span', null, place.typeLabel || cat?.singular || ''));
+    addMeta(meta, el('span', null, place.typeLabel || cat?.singular || ''));
     if (Number.isFinite(place.rating) && place.rating > 0) {
       const rating = el('span', 'rating', formatRating(place.rating));
       rating.append(starIcon());
       if (place.ratingCount) rating.append(` (${formatCount(place.ratingCount)})`);
-      meta.append(rating);
+      addMeta(meta, rating);
     }
-    if (showOpenState) {
-      const open = openText(place);
-      if (open) meta.append(open);
-    }
+    if (showOpenState) addMeta(meta, openText(place));
     if (place.closedOnShabbat === true && (place.category === 'cafe' || place.category === 'food')) {
-      meta.append(el('span', 'shabbat', 'סגור בשבת'));
+      addMeta(meta, el('span', 'shabbat', 'סגור בשבת'));
     }
-    if (place.address) meta.append(el('span', 'address', place.address));
+    if (place.address) addMeta(meta, el('span', 'address', place.address));
 
     // The א/ב badges and mode icons are visual; screen readers get the words.
     // A mode icon only says something when the two sides travel differently.

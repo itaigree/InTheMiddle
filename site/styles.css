@@ -1602,8 +1602,9 @@ body.has-map .map-placeholder {
   row-gap: 1px;
 }
 
-.place-meta > * + *::before {
-  content: '·';
+/* The dot between two details is the later one's own (results.js), so it goes with it
+   (the address, out of a row until it's picked) and screen readers don't read it. */
+.place-meta .meta-sep {
   margin-inline: 6px;
 }
 
@@ -1838,6 +1839,24 @@ body.has-map .map-placeholder {
 .place-card.is-active .action-long,
 .picked .action-long {
   display: inline;
+}
+
+/* The rest of the places, under the list. */
+.show-more {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+
+.show-more:hover {
+  border-color: var(--muted);
 }
 
 .empty-results {
@@ -2355,10 +2374,12 @@ body.has-results .how {
 }
 
 /* Phones, once there are results: the header pins to the top as one compact row (the mark
-   and the trip), and the results start right under it with their chips, then the map. */
+   and the trip), and the results start right under it with the map; the heading, the chips
+   and the list come under the map. Once a search shows its results the form folds away:
+   the trip is the way back to it. */
 @media (max-width: 959px) {
-  .result-filters {
-    order: 1;
+  body.form-folded .search-form {
+    display: none;
   }
 
   body.has-results .app-header {
@@ -2383,7 +2404,6 @@ body.has-results .how {
   }
 
   body.has-results .status,
-  body.has-results .result-filters,
   body.has-results .map-wrap {
     scroll-margin-top: 64px;
   }

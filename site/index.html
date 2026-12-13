@@ -27,7 +27,7 @@
             <h1>מקום באמצע</h1>
             <p class="tagline">נפגשים בדיוק באמצע הדרך</p>
             <!-- After a search: the trip itself, from א to ב, with the middle on the line. -->
-            <button type="button" id="trip" class="trip" hidden>
+            <button type="button" id="trip" class="trip" aria-controls="search-form" hidden>
               <span class="sr-only">שינוי החיפוש: </span>
               <span class="trip-end"><span class="side-badge side-a" aria-hidden="true">א</span><span id="trip-a" class="trip-name"></span></span>
               <span class="trip-line" aria-hidden="true"><i></i></span>
@@ -179,9 +179,6 @@
           <div id="status" class="status" hidden></div>
         </div>
 
-        <!-- After a search: the kinds of places found, right under the header and above the map. -->
-        <div id="result-filters" class="chips result-filters" role="group" aria-label="סינון התוצאות" hidden></div>
-
         <section id="results" class="results" hidden aria-labelledby="results-title">
           <div class="results-head">
             <h2 id="results-title">מקומות באמצע</h2>
@@ -191,7 +188,11 @@
             </button>
           </div>
           <p id="results-summary" class="results-summary"></p>
+          <!-- The kinds of places found, with the list they filter (on phones too, under the map). -->
+          <div id="result-filters" class="chips result-filters" role="group" aria-label="סינון התוצאות" hidden></div>
           <ol id="place-list" class="place-list"></ol>
+          <!-- The places past the first RESULTS_LIMIT (main.js), so the list holds as many as the counts say. -->
+          <button type="button" id="show-more" class="show-more" hidden></button>
         </section>
       </div>
 
