@@ -28,6 +28,11 @@ const SUGGESTIONS_SHOWN = 6;
 const SUGGESTIONS_ASKED = 12;
 let photonFailedAt = -Infinity;
 const OSRM_URLS = ['https://routing.openstreetmap.de/routed-car', 'https://router.project-osrm.org'];
+/** A routing server that didn't answer is asked last for this long: a search takes several requests, one after the other. */
+const OSRM_REST_MS = 5 * 60 * 1000;
+/** How long to wait for a routing server while there's another one to ask. */
+const OSRM_FIRST_TIMEOUT_MS = 10000;
+const osrmFailedAt = new Map();
 const TRANSITOUS_URL = 'https://api.transitous.org/api/experimental/one-to-many-intermodal';
 // The public Overpass servers are often at capacity: one short try, then Photon
 // (trying other Overpass mirrors in turn kept people waiting for minutes).
@@ -193,16 +198,33 @@ function rateLimited(gapMs) {
 const osrmGate = rateLimited(1000);
 const nominatimGate = rateLimited(1100);
 
-/** Try each mirror in turn; give up with a Hebrew message for the user. */
-async function withMirrors(urls, fn, userMessage) {
+/** Whether a server is down or busy (no answer, too many requests, its own error), rather than refusing this request. */
+const isServerDown = (err) => !err.status || err.status === 429 || err.status >= 500;
+
+/**
+ * Ask a routing server for `path`, then the next one if it fails; give up with a Hebrew
+ * message for the user. Which server is chosen only when the request's turn comes, so
+ * the ones that waited behind a server that didn't answer don't wait for it too.
+ */
+async function osrmFetch(path, userMessage) {
+  const left = [...OSRM_URLS];
   let lastError;
-  for (const base of urls) {
+  while (left.length) {
+    let base;
     try {
-      return await fn(base);
+      const data = await osrmGate(() => {
+        const working = left.find((url) => !(Date.now() - osrmFailedAt.get(url) < OSRM_REST_MS));
+        base = working ?? left[0];
+        left.splice(left.indexOf(base), 1);
+        return fetchJson(`${base}${path}`, left.length ? { timeoutMs: OSRM_FIRST_TIMEOUT_MS } : {});
+      });
+      osrmFailedAt.delete(base);
+      return data;
     } catch (err) {
       if (isAbortError(err)) throw err;
+      if (isServerDown(err)) osrmFailedAt.set(base, Date.now());
       lastError = err;
-      console.warn(`${base} failed, trying the next server`, err);
+      console.warn(`${base} failed${left.length ? ', trying the next server' : ''}`, err);
     }
   }
   const err = new ProviderRequestError(lastError?.message || 'all servers failed', { cause: lastError });
@@ -216,11 +238,11 @@ async function withMirrors(urls, fn, userMessage) {
 const isStreet = (props) => props.type === 'street' || props.osm_key === 'highway';
 
 /**
- * Where a result is: "השומר, ראשון לציון, מחוז המרכז". A town's own name is left out
- * of its line ("ירושלים / מחוז ירושלים"), but a street keeps its town even when they
- * share the name: the street ירושלים in ירושלים.
+ * Where a result is: "השומר, ראשון לציון, מחוז המרכז". What its title already says is
+ * left out of its line ("ירושלים / מחוז ירושלים"), but a street keeps its town even when
+ * they share the name: the street ירושלים in ירושלים.
  */
-function photonLabel(props) {
+function photonLabel(props, title) {
   const parts = [];
   const add = (v) => {
     if (v && !parts.includes(v)) parts.push(v);
@@ -229,14 +251,15 @@ function photonLabel(props) {
   add(props.district);
   add(props.city || props.town || props.village);
   add(props.state);
-  return (isStreet(props) ? parts : parts.filter((p) => p !== props.name)).join(', ');
+  return (isStreet(props) ? parts : parts.filter((p) => p !== title)).join(', ');
 }
 
 /**
  * Photon's answer as suggestions, each place once: Photon lists a city twice (the
  * place and its boundary) and a street once per piece of it, which read the same.
  * A street says so ("רחוב · …"), so the street ירושלים doesn't pass for the city,
- * and goes into the field with its town ("ירושלים, ראשון לציון").
+ * and goes into the field with its town ("ירושלים, ראשון לציון"); so does an address
+ * ("הרצל 10, חיפה"), which many towns have.
  * -> [{title, subtitle, value, lat, lng}]
  */
 export function parsePhoton(data) {
@@ -249,13 +272,14 @@ export function parsePhoton(data) {
     const title = props.name || [props.street, props.housenumber].filter(Boolean).join(' ') || props.city || '';
     if (!title || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
     const street = isStreet(props);
-    const where = photonLabel(props);
+    const where = photonLabel(props, title);
     const subtitle = street ? ['רחוב', where].filter(Boolean).join(' · ') : where;
     const key = `${title}\n${subtitle}`;
     if (seen.has(key)) continue;
     seen.add(key);
     const town = props.city || props.town || props.village;
-    const value = street && town ? `${title}, ${town}` : title;
+    const address = !props.name && Boolean(props.housenumber);
+    const value = (street || address) && town ? `${title}, ${town}` : title;
     results.push({ title, subtitle, value, lat, lng });
   }
   return results;
@@ -382,25 +406,21 @@ async function osrmRoutes(a, b, { via = [], alternatives = false } = {}) {
   } else if (alternatives) {
     params += '&alternatives=3';
   }
-  return withMirrors(
-    OSRM_URLS,
-    async (base) => {
-      const url = `${base}/route/v1/driving/${points.map(lngLat).join(';')}?${params}`;
-      const data = await osrmGate(() => fetchJson(url));
-      if (data.code !== 'Ok' || !data.routes?.length) return [];
-      return data.routes.map((r) => {
-        const path = r.geometry.coordinates.map(([lng, lat]) => ({ lat, lng }));
-        const durations = (r.legs || []).flatMap((leg) => leg.annotation?.duration || []);
-        let timeline;
-        if (durations.length === path.length - 1) {
-          timeline = [0];
-          for (const d of durations) timeline.push(timeline[timeline.length - 1] + Math.max(0, d));
-        }
-        return { path, timeline, distanceMeters: r.distance, durationSec: r.duration };
-      });
-    },
+  const data = await osrmFetch(
+    `/route/v1/driving/${points.map(lngLat).join(';')}?${params}`,
     'לא הצלחנו לחשב את הדרך כרגע. כדאי לנסות שוב בעוד דקה.',
   );
+  if (data.code !== 'Ok' || !data.routes?.length) return [];
+  return data.routes.map((r) => {
+    const path = r.geometry.coordinates.map(([lng, lat]) => ({ lat, lng }));
+    const durations = (r.legs || []).flatMap((leg) => leg.annotation?.duration || []);
+    let timeline;
+    if (durations.length === path.length - 1) {
+      timeline = [0];
+      for (const d of durations) timeline.push(timeline[timeline.length - 1] + Math.max(0, d));
+    }
+    return { path, timeline, distanceMeters: r.distance, durationSec: r.duration };
+  });
 }
 
 async function osrmTable(origins, destinations) {
@@ -411,10 +431,8 @@ async function osrmTable(origins, destinations) {
     const coords = [...origins, ...dests].map(lngLat).join(';');
     const sources = origins.map((_, i) => i).join(';');
     const targets = dests.map((_, j) => origins.length + j).join(';');
-    const data = await withMirrors(
-      OSRM_URLS,
-      (base) =>
-        osrmGate(() => fetchJson(`${base}/table/v1/driving/${coords}?sources=${sources}&destinations=${targets}&annotations=duration`)),
+    const data = await osrmFetch(
+      `/table/v1/driving/${coords}?sources=${sources}&destinations=${targets}&annotations=duration`,
       'לא הצלחנו לחשב זמני נסיעה כרגע. כדאי לנסות שוב בעוד דקה.',
     );
     if (data.code !== 'Ok') throw new ProviderRequestError(`OSRM table: ${data.code}`);

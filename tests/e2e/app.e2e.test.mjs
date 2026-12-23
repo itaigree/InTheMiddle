@@ -691,6 +691,61 @@ test('free results of a group travel as they are too', async () => {
   await context.close();
 });
 
+test('stored results of a side with no public transport: driving for the recipient too, and transit in the form', async () => {
+  const store = new Map();
+  const sender = await openApp({ share: { store }, osm: { noTransitService: true } });
+  await pickSuggestion(sender.page, 'a', 'חיפה');
+  await pickSuggestion(sender.page, 'b', 'תל אביב');
+  await sender.page.locator('input[name="mode-a"][value="transit"]').check({ force: true });
+  await search(sender.page);
+  assert.equal(await travelMode(sender.page, 'a'), 'car');
+  const url = await sharedLink(sender.page);
+  await storedSnapshot(store, url.searchParams.get('r'));
+  await sender.context.close();
+
+  const { page, errors, context } = await openApp({ share: { store }, query: url.search });
+  const card = page.locator('#place-list .place-card').first();
+  await card.waitFor({ timeout: 20000 });
+  assert.equal(await travelMode(page, 'a'), 'car');
+  assert.equal(await card.locator('.mode-icon').count(), 0);
+  assert.doesNotMatch(await card.locator('.place-times').textContent(), /בתחבורה ציבורית/);
+  assert.match(await page.locator('#status').textContent(), /לא מצאנו תחבורה ציבורית/);
+  assert.equal(await page.locator('input[name="mode-a"][value="transit"]').isChecked(), true);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('a long link to a group\'s stored results: each starting point is in the form once', async () => {
+  for (const names of [
+    ['חיפה', 'תל אביב', 'ירושלים'],
+    ['חיפה', 'תל אביב', 'ירושלים', 'באר שבע'],
+  ]) {
+    const store = new Map();
+    const sender = await openApp({ share: { store, storeDelayMs: 3500 } });
+    await pickSuggestion(sender.page, 'a', names[0]);
+    await pickSuggestion(sender.page, 'b', names[1]);
+    for (const [i, name] of names.slice(2).entries()) {
+      await sender.page.locator('#add-point').click();
+      await pickSuggestion(sender.page, `x${i + 1}`, name);
+    }
+    await search(sender.page);
+    const url = await sharedLink(sender.page);
+    assert.ok(url.searchParams.get('p3')); // the long link: it has the search too
+    await storedSnapshot(store, url.searchParams.get('r'));
+    await sender.context.close();
+
+    const { page, osmLog, errors, context } = await openApp({ share: { store }, query: url.search });
+    await page.locator('#place-list .place-card').first().waitFor({ timeout: 20000 });
+    const values = await page.locator('.endpoint input[role="combobox"]').evaluateAll((els) => els.map((el) => el.value));
+    assert.deepEqual(values, names.map((n) => (n === 'תל אביב' ? 'תל אביב-יפו' : n)));
+    assert.equal(await page.locator('#place-list .place-card').first().locator('.group-time').count(), names.length);
+    assert.match(await page.locator('#status').textContent(), /אלה התוצאות ששותפו איתך/);
+    assert.equal(freeRequests(osmLog), 0);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+});
+
 test('stored results that are gone: the link searches again, and says so', async () => {
   const query = '?a=%D7%97%D7%99%D7%A4%D7%94&all=32.79400,34.98960&b=%D7%AA%D7%9C+%D7%90%D7%91%D7%99%D7%91&bll=32.08530,34.78180&r=AAAAAAAAAAAA';
   const { page, osmLog, errors, context } = await openApp({ share: { store: new Map() }, query });
@@ -1123,6 +1178,82 @@ test('empty form shows validation errors', async () => {
   await page.locator('#status[data-kind="error"]').waitFor();
   assert.match(await page.locator('#status').textContent(), /חסרה נקודת יציאה א׳/);
   await context.close();
+});
+
+test('phones: an error comes into view when the form is taller than the screen', async () => {
+  const open = async (viewport) => {
+    const app = await openApp({ viewport, contextOptions: { hasTouch: true, isMobile: true } });
+    // On screen, and the scroll there is over.
+    const inView = () =>
+      app.page.waitForFunction(() => {
+        const r = document.querySelector('#status[data-kind="error"]')?.getBoundingClientRect();
+        const still = window.lastTop === r?.top;
+        window.lastTop = r?.top;
+        return still && r?.height && r.top >= 0 && r.bottom <= window.innerHeight;
+      }, null, { timeout: 5000, polling: 100 });
+    return { ...app, inView };
+  };
+  // An unknown address, with the options open.
+  const tall = await open({ width: 412, height: 839 });
+  await pickSuggestion(tall.page, 'a', 'חיפה');
+  await tall.page.locator('#input-b').fill('מקום שלא קיים');
+  await tall.page.locator('#input-b').press('Escape');
+  await openOptions(tall.page);
+  await tall.page.locator('#submit').tap();
+  await tall.inView();
+  // It isn't scrolled to again when it changes as the user types.
+  for (const side of ['a', 'b']) await tall.page.locator(`#input-${side}`).fill('');
+  await tall.page.locator('#submit').tap();
+  await tall.inView();
+  await tall.page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+  await tall.page.locator('#input-a').evaluate((el) => {
+    el.value = 'חיפה';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await tall.page.waitForFunction(() => document.getElementById('status').textContent === 'חסרה נקודת יציאה ב׳.');
+  await tall.page.waitForTimeout(300);
+  assert.equal(await tall.page.evaluate(() => window.scrollY), 0);
+  await tall.context.close();
+  // A short screen: empty fields, and a location that isn't allowed.
+  const short = await open({ width: 360, height: 640 });
+  await short.page.locator('#submit').tap();
+  await short.inView();
+  await short.page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+  await short.page.locator('.locate[data-side="a"]').tap();
+  await short.page.waitForFunction(() => /המיקום שלך/.test(document.getElementById('status').textContent));
+  await short.inView();
+  assert.deepEqual([...tall.errors, ...short.errors], []);
+  await short.context.close();
+});
+
+test('phones: both sides\' times are whole on every card, on long trips and with long addresses', async () => {
+  const trips = [
+    { a: 'חיפה', all: '32.794,34.9896', b: 'אילת', bll: '29.5577,34.9519', bm: 'transit' },
+    { a: 'חיפה', all: '32.794,34.9896', b: 'באר שבע', bll: '31.2518,34.7913' },
+    { a: 'שדרות ירושלים 120, ראשון לציון', all: '31.96,34.8', b: 'דרך מנחם בגין 132, תל אביב-יפו', bll: '32.0753,34.7918' },
+  ];
+  await Promise.all(
+    trips.map(async (trip) => {
+      const { page, context } = await openApp({ viewport: { width: 360, height: 780 }, query: `?${new URLSearchParams(trip)}` });
+      await page.locator('#place-list .place-card').first().waitFor({ timeout: 20000 });
+      // Any time that sticks out of its card, or lies over the other one.
+      const cut = () =>
+        page.evaluate(() =>
+          [...document.querySelectorAll('.place-card')].filter((c) => c.offsetWidth).flatMap((c) => {
+            const card = c.getBoundingClientRect();
+            const [a, b] = ['.time-a', '.time-b'].map((s) => c.querySelector(`${s} .time-value`).getBoundingClientRect());
+            const out = [a, b].some((r) => r.left < card.left || r.right > card.right);
+            const over = a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+            return out || over ? [c.querySelector('.place-times').textContent.trim()] : [];
+          }),
+        );
+      assert.deepEqual(await cut(), []);
+      await page.locator('#place-list .place-card').nth(2).locator('.place-name').click();
+      await page.locator('#picked .time-b').waitFor();
+      assert.deepEqual(await cut(), []);
+      await context.close();
+    }),
+  );
 });
 
 test('a "missing starting point" error says what is still missing, and goes once nothing is', async () => {

@@ -73,6 +73,21 @@ test('parsePhoton: each place once, and a street says so and keeps its town', ()
   assert.deepEqual(parsePhoton({}), []);
 });
 
+test('parsePhoton: an address goes into the field with its town, and its line doesn\'t repeat it', () => {
+  // As Photon gives a house: no name of its own.
+  const house = (lng, lat, city, extra = {}) => feature(lng, lat, { osm_key: 'building', type: 'house', street: 'הרצל', housenumber: '10', city, state: 'מחוז', ...extra });
+  const named = feature(34.99, 32.8, { osm_key: 'amenity', type: 'house', name: 'קפה הרצל', street: 'הרצל', housenumber: '10', city: 'חיפה', state: 'מחוז חיפה' });
+  assert.deepEqual(
+    parsePhoton({ features: [house(34.99, 32.8, 'חיפה', { district: 'הדר' }), house(34.77, 32.06, 'תל אביב-יפו'), house(34.8, 31.9), named] }).map(({ title, subtitle, value }) => [title, subtitle, value]),
+    [
+      ['הרצל 10', 'הדר, חיפה, מחוז', 'הרצל 10, חיפה'],
+      ['הרצל 10', 'תל אביב-יפו, מחוז', 'הרצל 10, תל אביב-יפו'],
+      ['הרצל 10', 'מחוז', 'הרצל 10'],
+      ['קפה הרצל', 'הרצל 10, חיפה, מחוז חיפה', 'קפה הרצל'],
+    ],
+  );
+});
+
 test('geocode: Photon first, and the address is remembered, so it is found again without asking', async () => {
   reset();
   const found = await osm.geocode('חולון');
