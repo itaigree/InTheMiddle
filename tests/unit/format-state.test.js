@@ -33,6 +33,7 @@ test('state round-trips through the query string', () => {
     modeB: 'transit',
     categories: ['cafe', 'park'],
     departure: '2026-10-21T18:30',
+    badDeparture: false,
     greenLine: true,
     shabbat: true,
     priority: 'equal',
@@ -88,6 +89,7 @@ test('decodeState drops malformed values', () => {
     modeB: 'car',
     categories: ['cafe'],
     departure: null,
+    badDeparture: true,
     greenLine: false,
     shabbat: false,
     priority: 'balanced',
@@ -226,4 +228,21 @@ test('a departure in an absurd year is dropped, and never throws', () => {
   }
   assert.ok(Number.isNaN(israelTimeToDate('9999-12-31T23:59').getTime()));
   assert.equal(decodeState('a=x&b=y&t=2027-05-01T10:00').departure, '2027-05-01T10:00');
+});
+
+test('a departure on a date that does not exist is dropped, not moved to another day', () => {
+  for (const t of ['2027-02-30T10:00', '2027-02-29T10:00', '2027-04-31T10:00', '2027-13-01T10:00', '2027-00-10T10:00', '2027-05-00T10:00', '2027-05-01T24:00', '2027-05-01T10:60']) {
+    const d = decodeState(`a=x&b=y&t=${t}`);
+    assert.equal(d.departure, null, t);
+    assert.equal(d.badDeparture, true, t);
+    assert.ok(Number.isNaN(israelTimeToDate(t).getTime()), t);
+  }
+  // Real ones: a leap day, a year's edges, and the hour that the clock change skips (it means an hour later).
+  for (const t of ['2028-02-29T10:00', '2027-01-01T00:00', '2027-12-31T23:59', '2027-03-26T02:30']) {
+    const d = decodeState(`a=x&b=y&t=${t}`);
+    assert.equal(d.departure, t);
+    assert.equal(d.badDeparture, false, t);
+  }
+  assert.equal(toIsraelTime(israelTimeToDate('2027-03-26T02:30')), '2027-03-26T03:30');
+  assert.equal(decodeState('a=x&b=y').badDeparture, false);
 });

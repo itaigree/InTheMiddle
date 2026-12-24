@@ -3077,11 +3077,25 @@ test('a short link where the site has no share service says so; a long one searc
   await long.context.close();
 });
 
-test('a link with an absurd departure year searches as if for now', async () => {
-  const { page, context, errors } = await openApp({ query: `?${new URLSearchParams({ a: 'חיפה', b: 'תל אביב', t: '9999-12-31T23:59' })}` });
+test('a link with a departure that is no real time searches as if for now, and says so', async () => {
+  const link = (t) => `?${new URLSearchParams({ a: 'חיפה', b: 'תל אביב', t })}`;
+  for (const t of ['9999-12-31T23:59', '2027-02-30T10:00']) {
+    const { page, context, errors } = await openApp({ query: link(t) });
+    await page.locator('#place-list .place-card').first().waitFor({ timeout: 20000 });
+    assert.equal(await page.locator('#departure-choice').inputValue(), 'now');
+    assert.match(await page.locator('#options-values').textContent(), /יוצאים.עכשיו/);
+    assert.match(await page.locator('#status').textContent(), /זמן היציאה שבקישור לא תקין, אז חיפשנו לפי יציאה עכשיו/);
+    // From here on it is a search for now like any other: a reload has nothing to say.
+    await page.reload();
+    await page.locator('#place-list .place-card').first().waitFor({ timeout: 20000 });
+    assert.doesNotMatch(await page.locator('#status').textContent(), /לא תקין/);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+  // Its stored results are gone too: it says both.
+  const { page, context } = await openApp({ query: `${link('2027-02-30T10:00')}&r=AAAAAAAAAAAA` });
   await page.locator('#place-list .place-card').first().waitFor({ timeout: 20000 });
-  assert.equal(await page.locator('#departure-choice').inputValue(), 'now');
-  assert.deepEqual(errors, []);
+  assert.match(await page.locator('#status').textContent(), /אז חיפשנו מחדש.*זמן היציאה שבקישור לא תקין/s);
   await context.close();
 });
 

@@ -56,11 +56,13 @@ export function toIsraelTime(date) {
   return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
 }
 
-/** The moment that Israel wall time "YYYY-MM-DDTHH:MM" names (an invalid Date when malformed). */
+/** The moment that Israel wall time "YYYY-MM-DDTHH:MM" names (an invalid Date when malformed, or no such date: 30 February). */
 export function israelTimeToDate(value) {
   const m = DEPARTURE_RE.test(value) ? value.split(/\D/).map(Number) : null;
   if (!m) return new Date(NaN);
   const wall = Date.UTC(m[0], m[1] - 1, m[2], m[3], m[4]);
+  // Date rolls 30 February (and 24:00) over to the next day, and a date field doesn't take them.
+  if (new Date(wall).toISOString().slice(0, 16) !== value) return new Date(NaN);
   // Take off Israel's offset at a first guess, then at the result: the second
   // pass settles it when a clock change falls in between.
   let t = wall;
@@ -119,7 +121,7 @@ export function encodeState(state) {
   return params.toString();
 }
 
-/** Parse a query string; unknown or malformed values are dropped. */
+/** Parse a query string; unknown or malformed values are dropped (`badDeparture`: a departure was among them). */
 export function decodeState(search, { knownCategories = null } = {}) {
   const params = new URLSearchParams(search);
   const result = {
@@ -129,6 +131,7 @@ export function decodeState(search, { knownCategories = null } = {}) {
     modeB: 'car',
     categories: null,
     departure: null,
+    badDeparture: false,
     greenLine: false,
     shabbat: false,
     priority: 'balanced',
@@ -162,7 +165,8 @@ export function decodeState(search, { knownCategories = null } = {}) {
     if (filtered.length) result.categories = filtered;
   }
   const t = params.get('t');
-  if (t && DEPARTURE_RE.test(t) && t >= '2000' && t < '2100' && !Number.isNaN(new Date(t).getTime())) result.departure = t;
+  if (t && t >= '2000' && t < '2100' && !Number.isNaN(israelTimeToDate(t).getTime())) result.departure = t;
+  else if (t) result.badDeparture = true;
   result.greenLine = params.get('g') === '1';
   result.shabbat = params.get('s') === '1';
   // 'short' was the first name of 'gap'.
