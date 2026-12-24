@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.drawable.ColorDrawable
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
@@ -20,11 +21,13 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
@@ -45,6 +48,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var offline: View
     private var adView: AdView? = null
     private var bannerWidthDp = 0
+    private var night = false
     private val adsStarted = AtomicBoolean(false)
 
     // The page failed to load (no network before the site could work offline).
@@ -68,6 +72,7 @@ class MainActivity : AppCompatActivity() {
         web = findViewById(R.id.web)
         adBox = findViewById(R.id.ad)
         offline = findViewById(R.id.offline)
+        night = isNight(resources.configuration)
         findViewById<View>(R.id.retry).setOnClickListener { retry() }
 
         // Android 15 draws apps under the status and navigation bars, and under the keyboard
@@ -162,7 +167,8 @@ class MainActivity : AppCompatActivity() {
         } catch (_: RuntimeException) {
         }
 
-        if (savedInstanceState != null) web.restoreState(savedInstanceState) else web.loadUrl(SITE.toString())
+        // (Nothing to restore if the app was closed before its first page came.)
+        if (savedInstanceState == null || web.restoreState(savedInstanceState) == null) web.loadUrl(SITE.toString())
         startAds()
     }
 
@@ -250,7 +256,35 @@ class MainActivity : AppCompatActivity() {
     // A new display size changes the width in dp even when the pixels stay the same.
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (isNight(newConfig) != night) {
+            night = !night
+            applyColors()
+        }
         if (adsStarted.get()) adBox.post { loadBanner() }
+    }
+
+    private fun isNight(config: Configuration) =
+        (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+    /**
+     * The theme's colours (res/values*, themes.xml) once more, after the phone turned dark or
+     * light: they are read when the activity is made, and it isn't made again for that
+     * (configChanges), which would load the site again.
+     */
+    private fun applyColors() {
+        val background = ContextCompat.getColor(this, R.color.background)
+        window.setBackgroundDrawable(ColorDrawable(background))
+        @Suppress("DEPRECATION") // still used before Android 15
+        window.statusBarColor = background
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = background
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !night
+            isAppearanceLightNavigationBars = !night
+        }
+        findViewById<View>(R.id.root).setBackgroundColor(background)
+        offline.setBackgroundColor(background)
+        findViewById<TextView>(R.id.offline_text).setTextColor(ContextCompat.getColor(this, R.color.text))
     }
 
     override fun onDestroy() {

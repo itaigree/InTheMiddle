@@ -173,15 +173,16 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
   /**
    * timesFrom, but a transit side that failed or found no service at all
    * (Shabbat, night) switches to driving and is timed again. Returns the rows
-   * and the sides that switched.
+   * and the sides that switched. `failedOnly`: `dests` are a few places, which a bus
+   * may just not reach, so only a failed request counts.
    */
-  async function timesTo(dests) {
+  async function timesTo(dests, { failedOnly = false } = {}) {
     const { rows, failed } = await timesFrom(dests);
     const changed = [];
     rows.forEach((row, i) => {
       if (modes[i] !== 'transit') return;
       if (failed.includes(i)) addNotice('transit-error');
-      else if (!row.some(isTime)) addNotice('transit-no-service');
+      else if (!failedOnly && !row.some(isTime)) addNotice('transit-no-service');
       else return;
       modes[i] = 'car';
       changed.push(i);
@@ -238,32 +239,50 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
   const rankOptions = { preferOpen: !departure, priority: query.priority };
 
   onProgress('places');
-  // As for two people: too few places (or none everyone can reach) around the
-  // middle widens the search step by step; no place is timed twice.
   let ranked = [];
   let radius;
-  const found = [];
-  const checked = new Set();
-  for (let step = 0; step < radii.length && !ranked.length; step++) {
-    radius = radii[step];
-    if (step) onProgress('wider');
-    // The filter goes along, so a provider can apply it before it keeps the best
-    // few of each category.
-    found.push(...(await provider.searchPlaces(midpoint, radius, categories, { keep })));
-    const places = dedupePlaces(found).filter(keep);
-    if (places.length < MIN_PLACES && step < radii.length - 1) continue;
-    const candidates = selectCandidates(
-      places.filter((p) => !checked.has(p.id)),
-      maxCandidates,
-    );
-    if (!candidates.length) continue;
-    for (const p of candidates) checked.add(p.id);
+  /** The places found around the middle, one list per step of the search radius. */
+  const areas = [];
+  // Usually one pass; one more when sides switch to driving after some places were
+  // timed by transit. (The middle isn't moved for that: its samples had service.)
+  passes: for (;;) {
+    // As for two people: too few places (or none everyone can reach) around the
+    // middle widens the search step by step; no place is timed twice.
+    const found = [];
+    const checked = new Set();
+    const reached = new Set(); // the sides that got to some place
+    for (let step = 0; step < radii.length && !ranked.length; step++) {
+      radius = radii[step];
+      if (step) onProgress('wider');
+      // The filter goes along, so a provider can apply it before it keeps the best
+      // few of each category.
+      areas[step] ??= await provider.searchPlaces(midpoint, radius, categories, { keep });
+      if (areas[step].partial) addNotice('places-partial');
+      found.push(...areas[step]);
+      const places = dedupePlaces(found).filter(keep);
+      if (places.length < MIN_PLACES && step < radii.length - 1) continue;
+      const candidates = selectCandidates(
+        places.filter((p) => !checked.has(p.id)),
+        maxCandidates,
+      );
+      if (!candidates.length) continue;
+      for (const p of candidates) checked.add(p.id);
 
-    onProgress('times');
-    // A side whose transit gives out only now drives to the places; the middle
-    // isn't moved for it (its samples had service, so this is rare).
-    const { rows } = await timesTo(candidates);
-    ranked = rankGroupPlaces(candidates, rows, rankOptions);
+      onProgress('times');
+      const { rows, changed } = await timesTo(candidates, { failedOnly: true });
+      if (changed.length && step > 0) continue passes;
+      rows.forEach((row, i) => row.some(isTime) && reached.add(i));
+      ranked = rankGroupPlaces(candidates, rows, rankOptions);
+    }
+    // There is transit around the middle, but none of the places, near or far, can be
+    // reached by it: driving after all, to the same places, nearest the middle first.
+    // (All of those by transit, when each got somewhere but nowhere everyone did.)
+    const byTransit = ranked.length || !checked.size ? [] : modes.map((_, i) => i).filter((i) => modes[i] === 'transit');
+    const nowhere = byTransit.filter((i) => !reached.has(i));
+    const stranded = nowhere.length ? nowhere : byTransit;
+    if (!stranded.length) break;
+    addNotice('transit-no-service');
+    for (const i of stranded) modes[i] = 'car';
   }
   if (radius > radii[0]) notices.push('widened');
 

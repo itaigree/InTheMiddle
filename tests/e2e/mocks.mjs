@@ -68,7 +68,8 @@ function jerusalemFeatures(city) {
 /**
  * Install OSM mocks on a Playwright page/context. Returns a log of requests per service.
  * `failOverpass: true` makes every Overpass mirror answer 504; `failPhotonPlaces: true`
- * makes Photon's nearest-places lookup answer 503; `failPhoton: true` makes Photon's
+ * makes Photon's nearest-places lookup answer 503 (a tag, e.g. 'amenity:cafe': only the
+ * request for it); `failPhoton: true` makes Photon's
  * search (autocomplete and lookups) answer 503, and Nominatim then finds the places;
  * `failNominatim: true` makes Nominatim answer 503; `failTransit: true` makes
  * Transitous answer 500; `noTransitService: true` returns no connections;
@@ -100,7 +101,7 @@ export async function mockOsm(
       // Nearest places of the asked OSM tags around lat/lon.
       const tags = url.searchParams.getAll('osm_tag');
       log.photonPlaces.push(tags.join(','));
-      if (failPhotonPlaces) {
+      if (failPhotonPlaces === true || tags.includes(failPhotonPlaces)) {
         route.fulfill(json({ message: 'unavailable' }, 503));
         return;
       }

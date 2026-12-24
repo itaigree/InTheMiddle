@@ -209,11 +209,21 @@ test('renderSummary says one place in the singular', async () => {
       this.parts.push(...xs.map(String));
     },
   };
-  const place = (id) => ({ id, name: `מקום ${id}`, category: 'cafe' });
-  renderSummary(container, { places: [place('1')], priority: 'balanced', balance: null });
+  const midpoint = { lat: 32.44, lng: 34.88 };
+  const place = (id) => ({ id, name: `מקום ${id}`, category: 'cafe', ...midpoint });
+  renderSummary(container, { midpoint, places: [place('1')], priority: 'balanced', balance: null });
   assert.equal(container.parts.join(''), 'מצאנו מקום אחד.');
-  renderSummary(container, { places: [place('1'), place('2')], priority: 'balanced', balance: null });
+  renderSummary(container, { midpoint, places: [place('1'), place('2')], priority: 'balanced', balance: null });
   assert.match(container.parts.join(''), /^מצאנו 2 מקומות, מסודרים/);
   renderSummary(container, { places: [], priority: 'balanced', balance: null });
   assert.equal(container.parts.join(''), '');
+});
+
+test('a departure in an absurd year is dropped, and never throws', () => {
+  for (const t of ['9999-12-31T23:59', '0202-05-01T10:00', '0999-01-01T00:00', '0001-01-01T00:00', '1999-12-31T23:59', '2100-01-01T00:00']) {
+    assert.equal(decodeState(`a=x&b=y&t=${t}`).departure, null, t);
+    assert.doesNotThrow(() => israelTimeToDate(t), t);
+  }
+  assert.ok(Number.isNaN(israelTimeToDate('9999-12-31T23:59').getTime()));
+  assert.equal(decodeState('a=x&b=y&t=2027-05-01T10:00').departure, '2027-05-01T10:00');
 });

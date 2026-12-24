@@ -45,7 +45,8 @@ await provider.travelTimes(origins, destinations, mode, { departure })
 
 // Meeting places around a point, for the category ids in core/categories.js.
 await provider.searchPlaces(center, radiusMeters, categoryIds, { keep })   // keep (optional): the user's filter, to apply before any cut per category
-//   -> Place[], best-first within each category (popularity/quality)
+//   -> Place[], best-first within each category (popularity/quality); with `partial: true` on the array
+//      when some of the requests for them failed, so whole kinds may be missing
 
 // Map view (Google content must be shown on a Google map, per Google's terms).
 // `overview`: the corner box for the small zoomed-out map (see MapView).

@@ -1466,6 +1466,21 @@ test('Google quota exhausted mid-search: switches to OpenStreetMap and remembers
   await context.close();
 });
 
+test('Google quota exhausted mid-search, and the free maps do not know the address: the error says so', async () => {
+  const { page, context } = await openApp({ key: 'TEST_KEY', google: { quota: 'nearby' } });
+  await context.route('https://photon.komoot.io/api/**', (route) => {
+    if (!new URL(route.request().url()).searchParams.get('q').includes('חיפה')) return route.fallback();
+    return route.fulfill({ contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: '{"type":"FeatureCollection","features":[]}' });
+  });
+  await page.locator('#input-a').fill('חיפה');
+  await page.locator('#input-b').fill('תל אביב');
+  await page.locator('#submit').click();
+  await page.locator('#status[data-kind="error"]').waitFor();
+  assert.match(await page.locator('#status').textContent(), /לא הצלחנו למצוא את „חיפה”/);
+  assert.equal(await page.locator('#input-a').getAttribute('aria-invalid'), 'true');
+  await context.close();
+});
+
 test('Google key rejected (gm_authFailure): falls back to OpenStreetMap', async () => {
   const { page, context, osmLog } = await openApp({ key: 'BAD_KEY', google: { authFail: true } });
   await page.locator('#input-a').focus();
@@ -2936,5 +2951,230 @@ test('Google mode, more starting points: one matrix request per mode and stage, 
   assert.equal(osmLog.overpass.length + osmLog.osrmTable.length, 0);
   assert.deepEqual(await page.locator('#place-list .place-card').first().locator('.group-time .side-badge').allTextContents(), ['א', 'ב', 'ג']);
   assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('Overpass busy, and Photon answers only in part: a notice says kinds of places may be missing', async () => {
+  const { page, context } = await openApp({ osm: { failOverpass: true, failPhotonPlaces: 'amenity:cafe' } });
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  assert.doesNotMatch(await page.locator('#place-list').textContent(), /cafe 1/);
+  assert.match(await page.locator('#status').textContent(), /ואולי חסרים כאן סוגי מקומות/);
+  await context.close();
+});
+
+test('a "couldn\'t find it" error goes once the text it is about is gone from the form', async () => {
+  const { page, context, errors } = await openApp();
+  const status = page.locator('#status');
+  await page.locator('#input-a').fill('קקקק');
+  await page.locator('#input-b').fill('חחחח');
+  await page.locator('#submit').click();
+  await page.locator('#status[data-kind="error"]').waitFor();
+  assert.match(await status.textContent(), /„קקקק” ואת „חחחח”/);
+  // One corrected: it speaks of the other one, also after the two swap places.
+  await pickSuggestion(page, 'a', 'חיפה');
+  assert.match(await status.textContent(), /למצוא את „חחחח”/);
+  await page.locator('#swap').click();
+  assert.match(await status.textContent(), /למצוא את „חחחח”/);
+  await pickSuggestion(page, 'a', 'תל אביב');
+  await status.waitFor({ state: 'hidden' });
+  // A point that wasn't found and is taken out of the form.
+  await page.locator('#add-point').click();
+  await extraRows(page).first().locator('input[role="combobox"]').fill('קקקק');
+  await page.locator('#submit').click();
+  await page.locator('#status', { hasText: '„קקקק”' }).waitFor();
+  await extraRows(page).first().locator('.remove-point').click();
+  assert.equal(await status.isVisible(), false);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('a place picked in the list before the map is there: the map opens on it', async () => {
+  const { page, context, errors } = await openApp();
+  let letLeafletCome;
+  const held = new Promise((resolve) => (letLeafletCome = resolve));
+  await context.route(/\/leaflet\.js/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await page.locator('#submit').click();
+  const card = page.locator('#place-list .place-card').nth(2);
+  await card.locator('.place-main').click();
+  assert.equal(await page.locator('#map .pin-a').count(), 0);
+  letLeafletCome();
+  await page.locator('#map .pin-place.is-active').waitFor({ timeout: 20000 });
+  assert.match(await page.locator('#map .leaflet-popup').textContent(), new RegExp(await card.locator('.place-name').textContent()));
+  await page.locator('#overview').waitFor({ state: 'visible' });
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('stored results put in another order: a reload still shows them, and shared on they keep their time', async () => {
+  const store = new Map();
+  const sender = await openApp({ share: { store } });
+  await pickSuggestion(sender.page, 'a', 'חיפה');
+  await pickSuggestion(sender.page, 'b', 'תל אביב');
+  await search(sender.page);
+  const url = await sharedLink(sender.page);
+  const id = url.searchParams.get('r');
+  const stored = await storedSnapshot(store, id);
+  await sender.context.close();
+  // As if they were found two days ago.
+  const at = stored.at - 2 * 86_400_000;
+  store.set(id, JSON.stringify({ ...stored, at }));
+
+  const { page, osmLog, errors, context } = await openApp({ share: { store }, query: url.search });
+  await page.locator('#place-list .place-card').first().waitFor({ timeout: 20000 });
+  await openOptions(page);
+  await page.locator('input[name="priority"][value="gap"]').check({ force: true });
+  const onward = (await sharedLink(page)).searchParams.get('r');
+  assert.notEqual(onward, id);
+  assert.equal((await storedSnapshot(store, onward)).at, at);
+  await page.reload();
+  await page.locator('#status', { hasText: 'אלה התוצאות ששותפו איתך' }).waitFor({ timeout: 20000 });
+  assert.equal(freeRequests(osmLog), 0);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('a short link where the site has no share service says so; a long one searches, and says so', async () => {
+  const short = await openApp({ query: '?r=AAAAAAAAAAAA' });
+  assert.match(await short.page.locator('#status[data-kind="error"]').textContent(), /לא הצלחנו לפתוח את התוצאות ששותפו/);
+  assert.deepEqual(short.errors, []);
+  await short.context.close();
+  const long = await openApp({ query: `?${new URLSearchParams({ a: 'חיפה', b: 'תל אביב', r: 'AAAAAAAAAAAA' })}` });
+  await long.page.locator('#place-list .place-card').first().waitFor({ timeout: 20000 });
+  assert.match(await long.page.locator('#status').textContent(), /אז חיפשנו מחדש/);
+  await long.context.close();
+});
+
+test('a link with an absurd departure year searches as if for now', async () => {
+  const { page, context, errors } = await openApp({ query: `?${new URLSearchParams({ a: 'חיפה', b: 'תל אביב', t: '9999-12-31T23:59' })}` });
+  await page.locator('#place-list .place-card').first().waitFor({ timeout: 20000 });
+  assert.equal(await page.locator('#departure-choice').inputValue(), 'now');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('one filter changed after opening a link: the other one stays as this browser remembers it', async () => {
+  const { page, context, server } = await openApp();
+  await openOptions(page);
+  await page.locator('#only-green-line').check({ force: true });
+  const linked = await context.newPage();
+  await linked.goto(`${server.url}?${new URLSearchParams({ a: 'חיפה', b: 'תל אביב' })}`);
+  await linked.locator('#place-list .place-card').first().waitFor({ timeout: 20000 });
+  assert.equal(await linked.locator('#only-green-line').isChecked(), false);
+  await openOptions(linked);
+  await linked.locator('#only-shabbat-closed').check({ force: true });
+  const later = await context.newPage();
+  await later.goto(server.url);
+  assert.equal(await later.locator('#only-green-line').isChecked(), true);
+  assert.equal(await later.locator('#only-shabbat-closed').isChecked(), true);
+  await context.close();
+});
+
+test('the town the middle is in stays the same however the list is sorted: the one nearest it', async () => {
+  const { page, context } = await openApp();
+  await context.route('https://overpass-api.de/**', (route) => {
+    const body = new URLSearchParams(route.request().postData()).get('data');
+    const [, lat, lng] = body.match(/around:\d+,([\d.]+),([\d.]+)/).map(Number);
+    // Cafés in a town 4 km to the side of the middle (as far from both), and parks in the one
+    // at the middle, a little nearer to one side.
+    const elements = Array.from({ length: 24 }, (_, k) => ({
+      type: 'node',
+      id: 9000 + k,
+      lat: lat + 0.0086 + (k % 12) * 0.0001,
+      lon: k < 12 ? lng - 0.0413 : lng + 0.0025,
+      tags: { ...(k < 12 ? { amenity: 'cafe' } : { leisure: 'park' }), name: `מקום ${k}`, 'addr:street': 'הרצל', 'addr:housenumber': '1', 'addr:city': k < 12 ? 'מערבית' : 'אמצעית' },
+    }));
+    route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ elements }) });
+  });
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  await openOptions(page);
+  for (const priority of ['gap', 'equal', 'balanced']) {
+    await page.locator(`input[name="priority"][value="${priority}"]`).check({ force: true });
+    assert.match(await page.locator('#results-summary').textContent(), /באזור אמצעית/, priority);
+  }
+  await context.close();
+});
+
+test('phones, more starting points: the picked card\'s rows line up inside it, and the place\'s name on the map is clear of the corner map', async () => {
+  const query = `?${new URLSearchParams({ a: 'שדרות ירושלים 120, ראשון לציון', all: '31.96,34.8', b: 'תל אביב', bll: '32.0853,34.7818', p3: 'באר שבע', p3ll: '31.2518,34.7913', c: 'cafe,park' })}`;
+  const { page, errors, context } = await openApp({ viewport: { width: 360, height: 640 }, contextOptions: { reducedMotion: 'reduce' }, query });
+  await page.locator('#map .pin-extra').first().waitFor({ timeout: 20000 });
+  await page.locator('#place-list .place-card').nth(2).locator('.place-main').click();
+  await page.locator('#overview').waitFor({ state: 'visible' });
+  const { card, rows, bubble, corner, map } = await page.evaluate(() => {
+    const box = (el) => (({ left, right, top, bottom }) => ({ left, right, top, bottom }))(el.getBoundingClientRect());
+    return {
+      card: box(document.querySelector('#picked .place-card')),
+      rows: [...document.querySelectorAll('#picked .group-time')].map((row) => ({ badge: box(row.querySelector('.side-badge')), time: box(row.querySelector('.time-value')) })),
+      bubble: box(document.querySelector('#map .leaflet-popup-content-wrapper')),
+      corner: box(document.querySelector('#overview')),
+      map: box(document.querySelector('#map')),
+    };
+  });
+  assert.equal(rows.length, 3);
+  for (const { badge, time } of rows) {
+    assert.ok(badge.right <= card.right && time.left >= card.left, JSON.stringify({ card, badge, time }));
+    assert.ok(Math.abs(badge.right - rows[0].badge.right) < 1, 'the letters line up');
+  }
+  assert.ok(map.bottom - map.top < 260, 'a short map');
+  assert.ok(bubble.top >= corner.bottom || bubble.right <= corner.left, JSON.stringify({ bubble, corner }));
+  assert.ok(bubble.left >= map.left);
+  await shot(page, 'group-picked-short-phone');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('Google mode, 360px phone: "closed on Shabbat" is whole in the list', async () => {
+  const { page, context } = await openApp({ key: 'TEST_KEY', google: {}, viewport: { width: 360, height: 740 } });
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  const marks = await page.locator('#place-list .place-meta').evaluateAll((metas) =>
+    metas.flatMap((meta) => {
+      const box = meta.getBoundingClientRect();
+      return [...meta.querySelectorAll('.shabbat')].map((s) => {
+        const r = s.getBoundingClientRect();
+        return r.left >= box.left - 0.5 && r.right <= box.right + 0.5 && r.bottom <= box.bottom + 0.5;
+      });
+    }),
+  );
+  assert.ok(marks.length > 0);
+  assert.ok(marks.every(Boolean), marks.join());
+  await shot(page, 'google-phone-list-360');
+  await context.close();
+});
+
+test('service worker: a server error (503, 429) is answered from the saved copy, when there is one', async () => {
+  const server = await startServer({ overrides: { '/config.js': configJs('') } });
+  servers.push(server);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await blockExternal(context, [server.url, 'data:']);
+  const page = await context.newPage();
+  await page.goto(server.url);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.register('sw.js');
+    await navigator.serviceWorker.ready;
+  });
+  await page.reload();
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+  // The page is up, and then the server has trouble: a file loaded later comes from the copy.
+  server.setFailing(503);
+  assert.equal(await page.evaluate(async () => typeof (await import('./js/ui/map-leaflet.js')).createLeafletMap), 'function');
+  for (const status of [503, 429]) {
+    server.setFailing(status);
+    await page.goto(`${server.url}?a=q&b=r`);
+    assert.equal(await page.locator('h1').textContent(), 'מקום באמצע');
+    assert.equal(await page.locator('#category-chips input').count(), 6);
+  }
+  // Nothing saved for it: the server's own answer.
+  assert.equal(await page.evaluate(async () => (await fetch('no-such-file.txt')).status), 429);
   await context.close();
 });

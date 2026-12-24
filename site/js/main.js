@@ -65,6 +65,7 @@ const NOTICE_TEXT = {
     'בחיפוש של יותר משתי נקודות יציאה, הסינון משמיט מקומות שמעבר לקו הירוק, אבל לא בודק את הדרכים אליהם: הן עשויות לעבור ביהודה ושומרון.',
   'shabbat-busy':
     'שרת המקומות החינמי עמוס, ובינתיים אין לנו שעות פתיחה, אז אי אפשר לדעת אילו בתי קפה ומסעדות סגורים בשבת. כדאי לנסות שוב בעוד כמה דקות.',
+  'places-partial': 'שרת המקומות החינמי עמוס, ואולי חסרים כאן סוגי מקומות. כדאי לנסות שוב בעוד דקה.',
   'shared-place-missing':
     'המקום ששותף בקישור לא נמצא הפעם (התוצאות משתנות לפי השעה ולפי המפות שזמינות עכשיו), אז הנה כל המקומות שמצאנו.',
   snapshot: (result) =>
@@ -329,7 +330,8 @@ function priorityChanged() {
   if (shownRequest) shownRequest = { ...shownRequest, priority };
   lastResult.priority = priority;
   lastResult.places = rerankPlaces(lastResult.places, { preferOpen: !lastResult.departure, priority });
-  history.replaceState({ search: searchLink(lastQuery, { own: true }) }, '');
+  // Not over shared results: a reload shows those again, it doesn't search.
+  if (!lastResult.sharedAt) history.replaceState({ search: searchLink(lastQuery, { own: true }) }, '');
   renderSummary($('results-summary'), lastResult);
   slideIntoNewOrder($('place-list'), renderList);
 }
@@ -485,7 +487,7 @@ function locate(key, button) {
       // Clear an error (e.g. an earlier "couldn't get your location"), not a notice about
       // the results on screen or the progress of a search that is still running. A
       // "something is missing" error says what still is, if anything.
-      if (showingProblems) recheckForm();
+      if (statusNow) recheckForm();
       else if (showingError()) hideStatus();
     },
     () => {
@@ -655,11 +657,11 @@ $('search-form').addEventListener('change', recheckForm);
 
 // ------------------------------------------------------------------- status
 
-/** The status says what the form is missing (validateForm), and goes once it isn't. */
-let showingProblems = false;
+/** The status is about what the form says: what it should say by now ('' once that's fixed), or null. */
+let statusNow = null;
 
 function showStatus(kind, message, details = []) {
-  showingProblems = false;
+  statusNow = null;
   const box = $('status');
   box.dataset.kind = kind;
   box.replaceChildren();
@@ -687,24 +689,40 @@ function showStatus(kind, message, details = []) {
 }
 
 function hideStatus() {
-  showingProblems = false;
+  statusNow = null;
   $('status').hidden = true;
+}
+
+/** An error about what the form says; `now()` gives its text as the form changes. */
+function showFormError(now) {
+  showStatus('error', now());
+  statusNow = now;
 }
 
 function showProblems(problems) {
   showStatus('error', problems.join(' '));
-  showingProblems = true;
+  statusNow = () => validateForm({ mark: false }).join(' ');
 }
 
 /**
- * The form changed under a "something is missing" error: it says what is still
- * missing, and goes once nothing is (not at the next click on search).
+ * The form changed under an error about it (something missing, a place not found): it
+ * says what is still wrong, and goes once nothing is (not at the next click on search).
  */
 function recheckForm() {
-  if (!showingProblems || $('status').hidden) return;
-  const problems = validateForm({ mark: false });
-  if (!problems.length) hideStatus();
-  else if (problems.join(' ') !== $('status').textContent) showProblems(problems);
+  if (!statusNow || $('status').hidden) return;
+  const message = statusNow();
+  if (!message) hideStatus();
+  else if (message !== $('status').textContent) showFormError(statusNow);
+}
+
+/** What the error says about starting points that weren't found: `missing` is [{text, location}]. */
+function notFoundText(missing) {
+  // Those still in the form as they were searched, whichever field they are in by now.
+  const still = missing.filter(({ text, location }) =>
+    sideKeys().some((key) => sides[key].input.value.trim() === text && sides[key].location === location),
+  );
+  if (!still.length) return '';
+  return `לא הצלחנו למצוא את ${still.map(({ text }) => `„${text}”`).join(' ואת ')}. אפשר לנסות לכתוב אחרת או לבחור מהרשימה שנפתחת בזמן ההקלדה.`;
 }
 
 /**
@@ -865,7 +883,12 @@ async function runSearch({ request = null, redo = false, background = false, pic
         const loc = found[i];
         // (A re-run may outlive an extra point's field: the user removed it.)
         const side = sides[key];
-        if (!loc) missing.push([key, endpoint.text]);
+        // (With the coordinates the field holds now: an earlier try of this same search,
+        // on Google, may have found the place and stored them.)
+        if (!loc) {
+          const unchanged = side?.input.value.trim() === endpoint.text;
+          missing.push({ key, text: endpoint.text, location: unchanged ? side.location : endpoint.location });
+        }
         // Remember the coordinates while the field still says the same thing, and the
         // user hasn't given it other coordinates since (e.g. "my location" again).
         else if (side && side.input.value.trim() === endpoint.text && side.location === endpoint.location) {
@@ -873,12 +896,12 @@ async function runSearch({ request = null, redo = false, background = false, pic
         }
       });
       if (missing.length) {
-        for (const [key, text] of missing) {
+        for (const { key, text } of missing) {
           // Not when the field says something else by now (e.g. a re-run while typing).
           if (sides[key]?.input.value.trim() === text) sides[key].input.setAttribute('aria-invalid', 'true');
         }
         const err = new Error('not found');
-        err.userMessage = `לא הצלחנו למצוא את ${missing.map(([, t]) => `„${t}”`).join(' ואת ')}. אפשר לנסות לכתוב אחרת או לבחור מהרשימה שנפתחת בזמן ההקלדה.`;
+        err.formMessage = () => notFoundText(missing);
         throw err;
       }
       // Load the Google map now: it's needed anyway, and it is when Google reports a
@@ -961,7 +984,12 @@ async function runSearch({ request = null, redo = false, background = false, pic
   } catch (err) {
     if (seq !== searchSeq) return;
     console.error(err);
-    if (!quiet()) showStatus('error', err.userMessage || 'משהו השתבש בחיפוש. כדאי לנסות שוב בעוד רגע.');
+    if (!quiet()) {
+      // (Changed while it was searched: nothing to say about the old text.)
+      if (err.formMessage && !err.formMessage()) hideStatus();
+      else if (err.formMessage) showFormError(err.formMessage);
+      else showStatus('error', err.userMessage || 'משהו השתבש בחיפוש. כדאי לנסות שוב בעוד רגע.');
+    }
     if (!background && !isTypingPoint()) revealStatus();
     restoreShownMap();
   } finally {
@@ -1302,10 +1330,6 @@ async function showResult(result, provider, { scroll = true, status = true, pick
     scrollIntoPlace(notices.length ? $('status') : resultsTop());
   }
   await drawOnMap(result, provider);
-  // Still the place on screen (not another one picked, or another list chosen, meanwhile).
-  if (picked && lastResult === result && $('place-list').querySelector('.place-card.is-active')?.dataset.placeId === picked.id) {
-    onMap((map) => map.highlight(picked.id, { focus: true }));
-  }
 }
 
 async function drawOnMap(result, provider) {
@@ -1319,6 +1343,9 @@ async function drawOnMap(result, provider) {
   onMap((map) => {
     map.showSearch(result);
     map.showPlaces(shown.places, { numbering: shown.numbering, onSelect: selectPlace });
+    // The place picked before there was a map: from a shared link, or in the list while it loaded.
+    const active = $('place-list').querySelector('.place-card.is-active')?.dataset.placeId;
+    if (active) map.highlight(active, { focus: true });
   });
 }
 
@@ -1562,7 +1589,8 @@ function snapshotFor(result, query) {
   if (!points.every((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng))) return null;
   const body = JSON.stringify(
     makeSnapshot({
-      at: result.searchedAt || Date.now(),
+      // Shared on, results keep the moment they were found.
+      at: result.searchedAt || result.sharedAt?.getTime() || Date.now(),
       points,
       // The route isn't drawn up to the sender's own door.
       privatePoints: endpoints.filter((loc) => loc.source === 'device'),
@@ -1751,19 +1779,22 @@ function savedFilters() {
   }
 }
 
-function saveFilters() {
+/** Remember filter `name` as the user set it; the other one may be from a shared link. */
+function saveFilter(name, on) {
   try {
-    localStorage.setItem(
-      FILTERS_KEY,
-      JSON.stringify({ greenLine: $('only-green-line').checked, shabbat: $('only-shabbat-closed').checked }),
-    );
+    localStorage.setItem(FILTERS_KEY, JSON.stringify({ ...savedFilters(), [name]: on }));
   } catch {
     // Storage off (private mode etc.): the filters just aren't remembered.
   }
 }
 
 // Only a change the user makes is remembered, not filters a shared link brought.
-for (const id of ['only-green-line', 'only-shabbat-closed']) $(id).addEventListener('change', saveFilters);
+for (const [id, name] of [
+  ['only-green-line', 'greenLine'],
+  ['only-shabbat-closed', 'shabbat'],
+]) {
+  $(id).addEventListener('change', (e) => saveFilter(name, e.target.checked));
+}
 
 /**
  * Put a search into the form (decoded from a link, this tab's history, or
@@ -1854,9 +1885,11 @@ function init() {
     // Stored results (a short link has only them; an older link has its search too).
     openSnapshot(state.snapshot, { pick: state.place, canSearch });
   } else if (canSearch && !isFramed()) {
-    runSearch({ pick: state.place });
-  } else if (!config.googleMapsApiKey || forcedProvider === 'osm') {
-    updateProviderNote({ id: 'osm', attributionHtml: '' });
+    runSearch({ pick: state.place, notice: state.snapshot ? 'snapshot-missing' : null });
+  } else {
+    // A short link, and no share service to ask for its results.
+    if (state.snapshot && !shareStore && !canSearch) showStatus('error', SNAPSHOT_UNREACHABLE_TEXT);
+    if (!config.googleMapsApiKey || forcedProvider === 'osm') updateProviderNote({ id: 'osm', attributionHtml: '' });
   }
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     // Never awaited: registration can stay pending (e.g. when service workers are blocked).

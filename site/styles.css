@@ -1601,12 +1601,23 @@ body.has-map .map-placeholder {
   display: flex;
   flex-wrap: wrap;
   row-gap: 1px;
+  /* Every detail starts with room for a dot, and that of a row's first one is cut off:
+     a detail that goes down to a row of its own doesn't start it with its dot. */
+  margin-inline-start: -16px;
+  clip-path: inset(0 16px 0 0); /* right: where rows start in Hebrew */
+}
+
+.place-meta > * {
+  padding-inline-start: 16px;
 }
 
 /* The dot between two details is the later one's own (results.js), so it goes with it
    (the address, out of a row until it's picked) and screen readers don't read it. */
 .place-meta .meta-sep {
-  margin-inline: 6px;
+  display: inline-block;
+  width: 16px;
+  margin-inline-start: -16px;
+  text-align: center;
 }
 
 .place-meta .rating {
@@ -2385,6 +2396,8 @@ body.has-results .how {
 .picked .place-times.is-group {
   flex-direction: column;
   flex-wrap: nowrap;
+  /* The grid's centring would let a long name push its row off the card. */
+  align-items: stretch;
   gap: 8px;
 }
 
@@ -2442,7 +2455,8 @@ body.has-results .how {
 }
 
 /* A row is one station tall in every mode: its photo and the photo's credit show once the
-   place is picked; the meta keeps to one line, without the address (the picked card has it). */
+   place is picked; the meta goes without the address (the picked card has it), so it's one
+   line, or two where the screen is too narrow for all of it. */
 #place-list > .place-card:not(.is-active) .place-photo,
 #place-list > .place-card:not(.is-active) .photo-credit,
 #place-list > .place-card:not(.is-active) .place-meta .address {
@@ -2450,7 +2464,6 @@ body.has-results .how {
 }
 
 #place-list > .place-card:not(.is-active) .place-meta {
-  flex-wrap: nowrap;
   overflow: hidden;
   white-space: nowrap;
 }

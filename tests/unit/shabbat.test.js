@@ -83,3 +83,18 @@ test('OSM opening hours: past an open end, or not understood, is unknown', () =>
     assert.equal(openFromOsm(text, at('2026-11-25T08:00:00Z')), null, String(text));
   }
 });
+
+test('OSM opening hours: "off" after a comma closes the day, and hours alone after named days are more hours', () => {
+  const at = (day, time) => new Date(`2027-01-${day}T${time}:00+02:00`); // the 10th is a Sunday
+  assert.equal(osm('Mo-Su 10:00-22:00, Sa off'), false); // Friday evening
+  assert.equal(openFromOsm('Mo-Su 10:00-22:00, Sa off', at(16, '12:00')), false);
+  assert.equal(openFromOsm('Mo-Su 10:00-22:00, Sa off', at(13, '12:00')), true);
+  assert.equal(osm('Mo-Su 10:00-22:00, Fr,Sa off'), true);
+  for (const text of ['Su-Th 09:00-13:00; 16:00-19:00', 'Su-Th 09:00-13:00; 16:00-19:00; Fr 09:00-13:00']) {
+    assert.equal(openFromOsm(text, at(11, '10:00')), true, text);
+    assert.equal(openFromOsm(text, at(11, '14:00')), false, text);
+    assert.equal(openFromOsm(text, at(11, '17:00')), true, text);
+  }
+  // Without named days before it, the later rule is the one that counts.
+  assert.equal(openFromOsm('09:00-13:00; 16:00-19:00', at(11, '10:00')), false);
+});

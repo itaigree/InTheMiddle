@@ -127,16 +127,19 @@ export async function findMiddle(query, provider, { onProgress = () => {} } = {}
     return out;
   }
 
+  /** The sides still going by transit. */
+  const transitSides = () => ['a', 'b'].filter((key) => (key === 'a' ? modeA : modeB) === 'transit');
+
   /**
    * Switch transit sides that failed or found no service at all (Shabbat, night)
-   * to driving. Returns the sides that changed.
+   * to driving. Returns the sides that changed. `failedOnly`: these are times to a few
+   * places, which a bus may just not reach, so only a failed request counts.
    */
-  function dropUnusableTransit(times) {
+  function dropUnusableTransit(times, { failedOnly = false } = {}) {
     const changed = [];
-    for (const key of ['a', 'b']) {
-      if ((key === 'a' ? modeA : modeB) !== 'transit') continue;
+    for (const key of transitSides()) {
       if (times.failed.includes(key)) addNotice('transit-error');
-      else if (!times[key].some(isTime)) addNotice('transit-no-service');
+      else if (!failedOnly && !times[key].some(isTime)) addNotice('transit-no-service');
       else continue;
       if (key === 'a') modeA = 'car';
       else modeB = 'car';
@@ -171,10 +174,41 @@ export async function findMiddle(query, provider, { onProgress = () => {} } = {}
   const droppedWhileSampling = dropUnusableTransit(times);
   if (droppedWhileSampling.length) await resampleAfterDrop(droppedWhileSampling);
 
-  let balance;
-  let midpoint;
+  /** The point both sides reach at the same time, by the travel times known now. */
+  function middle() {
+    const balance = findEqualTimeFraction(fractions, times.a, times.b);
+    // A middle that still lands beyond the line (e.g. at Latrun, which Route 1
+    // passes) moves along the route to the nearest point inside.
+    const point = pointAtFraction(path, balance.fraction);
+    const inside = avoid && beyondGreenLine(avoid, point) ? insideAlong(avoid, path, balance.fraction) : null;
+    if (!inside) return { balance, midpoint: point };
+    return {
+      balance: { ...balance, fraction: inside.fraction, reliable: balance.reliable && Math.abs(inside.fraction - balance.fraction) <= 0.05 },
+      midpoint: inside.point,
+    };
+  }
+
+  let { balance, midpoint } = middle();
   let radius;
   let ranked = [];
+  /** The places found around the midpoint, one list per step of the search radius. */
+  let areas = [];
+
+  /**
+   * Transit sides that turned out unusable for the places drive from now on, and the
+   * midpoint was balanced for transit: balance again. Returns whether it moved. If it
+   * barely did, the same places still fit, and the map keeps showing the area that was
+   * actually searched (the old midpoint).
+   */
+  async function rebalance(changed) {
+    await resampleAfterDrop(changed);
+    const next = middle();
+    balance = next.balance;
+    if (haversine(midpoint, next.midpoint) <= Math.min(radius / 2, 1000)) return false;
+    midpoint = next.midpoint;
+    areas = [];
+    return true;
+  }
 
   // On a route that goes around the West Bank, a side's fastest way to a place
   // near it may still cut through. So time the places from the route instead:
@@ -204,30 +238,22 @@ export async function findMiddle(query, provider, { onProgress = () => {} } = {}
   const radii = searchRadii(routeMeters);
   const maxCandidates = Math.min(MAX_CANDIDATES, provider.maxCandidates || MAX_CANDIDATES);
   const rankOptions = { preferOpen: !departure, priority: query.priority };
-  // Usually one pass. If transit turns out unusable for the candidates, the
-  // midpoint was balanced for transit: re-balance for driving and search again.
-  passes: for (let pass = 0; pass < 2; pass++) {
-    balance = findEqualTimeFraction(fractions, times.a, times.b);
-    midpoint = pointAtFraction(path, balance.fraction);
-    // A middle that still lands beyond the line (e.g. at Latrun, which Route 1
-    // passes) moves along the route to the nearest point inside.
-    const inside = avoid && beyondGreenLine(avoid, midpoint) ? insideAlong(avoid, path, balance.fraction) : null;
-    if (inside) {
-      balance = { ...balance, fraction: inside.fraction, reliable: balance.reliable && Math.abs(inside.fraction - balance.fraction) <= 0.05 };
-      midpoint = inside.point;
-    }
+  // Usually one pass; one more for each time a side switches to driving (two at most).
+  passes: for (;;) {
     ranked = [];
-
     onProgress('places');
     // Too few places (or none either side can reach) around the middle: look
     // further out, step by step. Places found nearer the middle stay first in
     // line, and none has its (billed) travel times checked twice.
     const found = [];
     const checked = new Set();
+    const reached = new Set(); // the sides that got to some place
     for (let step = 0; step < radii.length && !ranked.length; step++) {
       radius = radii[step];
       if (step) onProgress('wider');
-      found.push(...(await provider.searchPlaces(midpoint, radius, categories, { keep })));
+      areas[step] ??= await provider.searchPlaces(midpoint, radius, categories, { keep });
+      if (areas[step].partial) addNotice('places-partial');
+      found.push(...areas[step]);
       const places = dedupePlaces(found).filter(keep);
       if (places.length < MIN_PLACES && step < radii.length - 1) continue;
       const candidates = selectCandidates(
@@ -239,21 +265,28 @@ export async function findMiddle(query, provider, { onProgress = () => {} } = {}
 
       onProgress('times');
       let placeTimes = await candidateTimes(candidates);
-      const dropped = dropUnusableTransit(placeTimes);
-      if (dropped.length && pass === 0) {
-        await resampleAfterDrop(dropped);
-        const nextBalance = findEqualTimeFraction(fractions, times.a, times.b);
-        const nextMidpoint = pointAtFraction(path, nextBalance.fraction);
-        if (haversine(midpoint, nextMidpoint) > Math.min(radius / 2, 1000)) continue passes;
-        // The balance point barely moved: the same places still fit, so only the
-        // side that switched to driving needs new (billed) travel times. The map
-        // keeps showing the area that was actually searched (old midpoint).
-        balance = nextBalance;
+      const dropped = dropUnusableTransit(placeTimes, { failedOnly: true });
+      if (dropped.length) {
+        // The places timed before this step were timed by transit: from the start again.
+        if ((await rebalance(dropped)) || step > 0) continue passes;
+        // Only the side that switched to driving needs new (billed) travel times.
+        placeTimes = await candidateTimes(candidates, unchanged(placeTimes, dropped));
       }
-      if (dropped.length) placeTimes = await candidateTimes(candidates, unchanged(placeTimes, dropped));
+      for (const key of ['a', 'b']) if (placeTimes[key].some(isTime)) reached.add(key);
       ranked = rankPlaces(candidates, placeTimes.a, placeTimes.b, rankOptions);
     }
-    break;
+    // There is transit along the way, but none of the places, near or far, can be
+    // reached by it: driving after all, to the same places, nearest the middle first.
+    // When each side got somewhere, but nowhere the other did (only walks on Shabbat, to
+    // places near its own start), both drive: nothing would come of it by transit.
+    const byTransit = ranked.length || !checked.size ? [] : transitSides();
+    const nowhere = byTransit.filter((key) => !reached.has(key));
+    const stranded = nowhere.length ? nowhere : byTransit;
+    if (!stranded.length) break;
+    addNotice('transit-no-service');
+    if (stranded.includes('a')) modeA = 'car';
+    if (stranded.includes('b')) modeB = 'car';
+    await rebalance(stranded);
   }
   if (radius > radii[0]) notices.push('widened');
 

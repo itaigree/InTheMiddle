@@ -33,6 +33,7 @@ const TYPES = {
  */
 export async function startServer({ overrides = {} } = {}) {
   let offline = false;
+  let failing = 0;
   let version = null;
   const delays = {};
   const server = http.createServer(async (req, res) => {
@@ -56,6 +57,10 @@ export async function startServer({ overrides = {} } = {}) {
       'content-type': type,
       ...(servedVersion && { 'x-version': servedVersion, 'access-control-expose-headers': 'x-version' }),
     });
+    if (failing) {
+      res.writeHead(failing, headers('text/html')).end('<h1>server error</h1>');
+      return;
+    }
     if (overrides[pathname] != null) {
       res.writeHead(200, headers(TYPES[path.extname(pathname)] || 'text/plain'));
       res.end(overrides[pathname]);
@@ -83,6 +88,10 @@ export async function startServer({ overrides = {} } = {}) {
     delays,
     setVersion(value) {
       version = value;
+    },
+    /** Answer everything with this HTTP error (0: as usual again). */
+    setFailing(status) {
+      failing = status;
     },
     setOffline(value) {
       offline = value;
