@@ -452,6 +452,7 @@ function locate(key, button) {
   const side = sides[key];
   if (!navigator.geolocation) {
     showStatus('error', 'הדפדפן הזה לא תומך באיתור מיקום.');
+    revealStatus();
     return;
   }
   // The latest request wins; typing, picking or swapping cancels it.
@@ -490,6 +491,7 @@ function locate(key, button) {
     () => {
       if (!done()) return;
       showStatus('error', 'לא הצלחנו לקבל את המיקום שלך. אפשר לבדוק שהרשאת המיקום מופעלת, או פשוט להקליד כתובת.');
+      if (!isTypingPoint()) revealStatus();
     },
     { enableHighAccuracy: false, timeout: 15000, maximumAge: 5 * 60 * 1000 },
   );
@@ -523,9 +525,9 @@ function addPoint({ focus = true } = {}) {
   return key;
 }
 
-function removePoint(key) {
+/** Take an extra starting point out of the form. */
+function dropPoint(key) {
   const side = sides[key];
-  if (!side) return;
   side.ac.cancel();
   // Anything still resolving for it (a suggestion, a location) is dropped.
   invalidateSide(side);
@@ -533,6 +535,11 @@ function removePoint(key) {
   delete sides[key];
   extraKeys = extraKeys.filter((k) => k !== key);
   updateExtraPoints();
+}
+
+function removePoint(key) {
+  if (!sides[key]) return;
+  dropPoint(key);
   recheckForm();
   $('add-point').focus();
 }
@@ -700,6 +707,20 @@ function recheckForm() {
   else if (problems.join(' ') !== $('status').textContent) showProblems(problems);
 }
 
+/**
+ * Bring an error into view: it's drawn under the form, which can be taller than the
+ * screen, while the button pressed stays at the screen's bottom. Only for what the user
+ * just did (not a re-run, or a message that changes as they type).
+ */
+function revealStatus() {
+  $('status').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+/** Whether the user is in a starting point's field, so nothing may scroll it away. */
+function isTypingPoint() {
+  return sideKeys().some((key) => sides[key].input === document.activeElement);
+}
+
 /** An error on screen (e.g. the user's own failed search), which a re-run they didn't ask for leaves alone. */
 function showingError() {
   return !$('status').hidden && $('status').dataset.kind === 'error';
@@ -796,6 +817,7 @@ async function runSearch({ request = null, redo = false, background = false, pic
     const problems = validateForm();
     if (problems.length) {
       showProblems(problems);
+      revealStatus();
       return;
     }
   }
@@ -811,6 +833,7 @@ async function runSearch({ request = null, redo = false, background = false, pic
     if (problems.length) {
       setBusy(false);
       showProblems(problems);
+      revealStatus();
       if (shownNeedsRedo) redoShownSearch();
       return;
     }
@@ -934,12 +957,12 @@ async function runSearch({ request = null, redo = false, background = false, pic
     // place it opened on if any; the address bar stays as it is.
     history.replaceState({ search: searchLink(result.query, { own: true, place: pick }) }, '');
     // A re-run doesn't scroll away from a field the user is typing in, or to an error it leaves on screen.
-    const typing = sideKeys().some((key) => sides[key].input === document.activeElement);
-    await showResult(result.res, result.provider, { scroll: !(background && (typing || quiet())), status: !quiet(), pick, fold: !background });
+    await showResult(result.res, result.provider, { scroll: !(background && (isTypingPoint() || quiet())), status: !quiet(), pick, fold: !background });
   } catch (err) {
     if (seq !== searchSeq) return;
     console.error(err);
     if (!quiet()) showStatus('error', err.userMessage || 'משהו השתבש בחיפוש. כדאי לנסות שוב בעוד רגע.');
+    if (!background && !isTypingPoint()) revealStatus();
     restoreShownMap();
   } finally {
     if (seq === searchSeq) {
@@ -1534,7 +1557,8 @@ function snapshotFor(result, query) {
   const endpoints = [query.a, query.b, ...(query.extra || [])];
   const modes = [query.modeA, query.modeB, ...(query.extra || []).map((p) => p.mode)];
   // As a shared link shows them: "my location" rounded, under a neutral name.
-  const points = endpoints.map((loc, i) => ({ ...forLink(loc), mode: modes[i] }));
+  const usedModes = result.modes || [result.modeA, result.modeB];
+  const points = endpoints.map((loc, i) => ({ ...forLink(loc), mode: modes[i], usedMode: usedModes[i] }));
   if (!points.every((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng))) return null;
   const body = JSON.stringify(
     makeSnapshot({
@@ -1642,6 +1666,7 @@ async function openSnapshot(id, { pick = null, canSearch = false } = {}) {
       runSearch({ pick, notice: 'snapshot-missing' });
     } else {
       showStatus('error', gone ? SNAPSHOT_GONE_TEXT : SNAPSHOT_UNREACHABLE_TEXT);
+      revealStatus();
       if (!config.googleMapsApiKey || forcedProvider === 'osm') updateProviderNote({ id: 'osm', attributionHtml: '' });
     }
     return;
@@ -1760,6 +1785,8 @@ function fillForm(state, { own = false } = {}) {
   for (const key of ['a', 'b']) if (state[key]) restore(key, state[key]);
   setMode('a', state.modeA);
   setMode('b', state.modeB);
+  // Not on top of the ones already there: a long link fills the form, and then its stored results do.
+  for (const key of extraKeys) dropPoint(key);
   for (const { mode, ...loc } of state.extra) {
     const key = addPoint({ focus: false });
     restore(key, loc);

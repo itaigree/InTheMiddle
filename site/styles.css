@@ -1362,6 +1362,7 @@ body.has-map .map-placeholder {
   background: var(--surface);
   border: 1px solid var(--line);
   font-size: 0.875rem;
+  scroll-margin-bottom: 12px;
 }
 
 .status[data-kind='error'] {
@@ -2272,10 +2273,27 @@ body.has-results .how {
   padding-bottom: 12px;
 }
 
+/* Two times that don't fit beside each other (long trips, a narrow phone): the line gets
+   shorter, and then ב's time goes under its own, orange end. Never cut: they are what
+   people compare. */
+#place-list > .place-card:not(.is-active) .place-times:not(.is-group) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+
+#place-list > .place-card:not(.is-active) .place-times:not(.is-group) .place-line {
+  flex: 1 1 24px;
+}
+
+#place-list > .place-card:not(.is-active) .time-b {
+  margin-inline-start: auto;
+}
+
 /* The picked place: each time under its place's name, the line the card's full width below. */
 .place-card.is-active .place-times,
 .picked .place-times {
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   grid-template-areas:
     'a b'
     'line line';
@@ -2305,6 +2323,20 @@ body.has-results .how {
 .place-card.is-active .time-from,
 .picked .time-from {
   display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A long time wraps in its half of the card; a long name is cut there, above it. */
+.place-card.is-active .time:not(.group-time) .time-value,
+.picked .time:not(.group-time) .time-value {
+  white-space: normal;
+}
+
+.place-card.is-active .time-b .time-value,
+.picked .time-b .time-value {
+  text-align: end;
 }
 
 .place-card.is-active .place-line,

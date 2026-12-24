@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.webkit.GeolocationPermissions
@@ -69,9 +70,12 @@ class MainActivity : AppCompatActivity() {
         offline = findViewById(R.id.offline)
         findViewById<View>(R.id.retry).setOnClickListener { retry() }
 
-        // Android 15 draws apps under the status and navigation bars: keep clear of them.
+        // Android 15 draws apps under the status and navigation bars, and under the keyboard
+        // (earlier versions shrink the window for it, see windowSoftInputMode): keep clear of them.
+        var covered = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) covered = covered or WindowInsetsCompat.Type.ime()
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.root)) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val bars = insets.getInsets(covered)
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             WindowInsetsCompat.CONSUMED
         }

@@ -70,8 +70,10 @@ const pointOut = (p) => ({ lat: round5(p.lat), lng: round5(p.lng) });
  * The snapshot of results on screen, ready to store.
  * @param {object} o
  * @param {number} o.at  when the search was made (ms)
- * @param {{label: string, lat: number, lng: number, mode: string}[]} o.points  the starting
- *   points in order (א, ב, then the others), as a shared link shows them (see main.js forLink)
+ * @param {{label: string, lat: number, lng: number, mode: string, usedMode?: string}[]} o.points
+ *   the starting points in order (א, ב, then the others), as a shared link shows them (see main.js
+ *   forLink), each with the mode asked for and the one its times are by (`usedMode`: a side with
+ *   no public transport was timed by car)
  * @param {{lat: number, lng: number}[]} [o.privatePoints]  exact positions the route must not lead to
  * @param {object} o.result  the result on screen (core/search.js or core/group.js), from OpenStreetMap
  * @param {object} o.query  its filters: categories, departure (Date|null), greenLine, shabbat, priority
@@ -81,7 +83,7 @@ export function makeSnapshot({ at, points, privatePoints = [], result, query }) 
   return {
     v: SNAPSHOT_VERSION,
     at,
-    points: points.map((p) => ({ label: p.label, ...pointOut(p), mode: p.mode })),
+    points: points.map((p) => ({ label: p.label, ...pointOut(p), mode: p.mode, ...(p.usedMode && p.usedMode !== p.mode && { usedMode: p.usedMode }) })),
     categories: [...query.categories],
     departure: query.departure ? query.departure.toISOString() : null,
     greenLine: Boolean(query.greenLine),
@@ -182,6 +184,7 @@ export function parseSnapshot(value) {
   if (!Number.isFinite(s.at) || s.at <= 0) return null;
   if (!Array.isArray(s.points) || s.points.length < 2 || s.points.length > 5) return null;
   if (!s.points.every((p) => isLatLng(p) && isText(p.label, 200) && MODES.includes(p.mode))) return null;
+  if (!s.points.every((p) => p.usedMode === undefined || MODES.includes(p.usedMode))) return null;
   const n = s.points.length;
   if (!Array.isArray(s.categories) || !s.categories.length || !s.categories.every((c) => CATEGORY_IDS.includes(c))) return null;
   if (new Set(s.categories).size !== s.categories.length) return null;
@@ -227,7 +230,13 @@ export function parseSnapshot(value) {
   return {
     v: SNAPSHOT_VERSION,
     at: s.at,
-    points: s.points.map((p) => ({ label: p.label.trim(), lat: p.lat, lng: p.lng, mode: p.mode })),
+    points: s.points.map((p) => ({
+      label: p.label.trim(),
+      lat: p.lat,
+      lng: p.lng,
+      mode: p.mode,
+      ...(p.usedMode !== undefined && { usedMode: p.usedMode }),
+    })),
     categories: [...s.categories],
     departure: s.departure,
     greenLine: s.greenLine,
@@ -252,7 +261,9 @@ export function snapshotToSearch(s, now = new Date()) {
   const departure = s.departure ? new Date(s.departure) : null;
   const openNowOf = (p) => (p.hours ? { ...p, openNow: openFromOsm(p.hours, now) } : p);
   const points = s.points.map(({ label, lat, lng }) => ({ label, lat, lng, source: 'link' }));
+  // Asked for (what the form gets), and what the times are by (what the cards say).
   const modes = s.points.map((p) => p.mode);
+  const usedModes = s.points.map((p) => p.usedMode ?? p.mode);
   const [a, b, ...extra] = points;
   const query = {
     a,
@@ -283,7 +294,7 @@ export function snapshotToSearch(s, now = new Date()) {
         ...common,
         group: true,
         points: points.map(({ lat, lng }) => ({ lat, lng })),
-        modes,
+        modes: usedModes,
         route: null,
         places: s.places.map(({ times, ...p }) => ({ ...openNowOf(p), times, diff: Math.max(...times) - Math.min(...times) })),
       }
@@ -291,8 +302,8 @@ export function snapshotToSearch(s, now = new Date()) {
         ...common,
         a: { lat: a.lat, lng: a.lng },
         b: { lat: b.lat, lng: b.lng },
-        modeA: modes[0],
-        modeB: modes[1],
+        modeA: usedModes[0],
+        modeB: usedModes[1],
         route: s.route ? s.route.map(([lat, lng]) => ({ lat, lng })) : null,
         places: s.places.map(({ times: [timeA, timeB], ...p }) => ({ ...openNowOf(p), timeA, timeB, diff: Math.abs(timeA - timeB) })),
       };

@@ -102,6 +102,25 @@ test('a snapshot keeps what the list and the map need, and comes back as the sam
   assert.equal(result.route[0].lat, haifa.lat);
 });
 
+test('a side with no public transport, timed by car: its times come back as driving, and its search as asked for', () => {
+  const asked = [points[0], { ...points[1], usedMode: 'car' }];
+  const snap = makeSnapshot({ at: 1, points: asked, result: pairResult({ modeB: 'car' }), query });
+  const back = parseSnapshot(JSON.parse(JSON.stringify(snap)));
+  assert.deepEqual(back, snap);
+  const pair = snapshotToSearch(back);
+  assert.deepEqual([pair.result.modeA, pair.result.modeB], ['car', 'car']);
+  assert.equal(pair.query.modeB, 'transit');
+  // The same in a group.
+  const third = { label: 'באר שבע', lat: 31.25, lng: 34.79, mode: 'transit', usedMode: 'car' };
+  const places = [{ id: 'osm-node-9', name: 'קניון', lat: 32, lng: 34.9, category: 'cafe', openNow: null, closedOnShabbat: null, times: [100, 200, 300] }];
+  const group = snapshotToSearch(parseSnapshot(JSON.parse(JSON.stringify(makeSnapshot({ at: 1, points: [...points, third], result: { ...pairResult(), route: null, places }, query })))));
+  assert.deepEqual(group.result.modes, ['car', 'transit', 'car']);
+  assert.deepEqual(group.query.extra.map((p) => p.mode), ['transit']);
+  // Kept only when it says something, and only if it's a way to travel.
+  assert.equal('usedMode' in snap.points[0], false);
+  assert.equal(parseSnapshot({ ...snap, points: [snap.points[0], { ...snap.points[1], usedMode: 'plane' }] }), null);
+});
+
 test('a group snapshot: everyone\'s times, no route', () => {
   const group = {
     ...pairResult(),
