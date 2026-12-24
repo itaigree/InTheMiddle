@@ -136,15 +136,23 @@ export function straightPath(a, b) {
   ];
 }
 
-/** The indices of the two points farthest apart, as the crow flies. */
-export function farthestPair(points) {
+/** How fast public transport gets anywhere, as a share of driving. */
+const TRANSIT_PACE = 0.5;
+
+/**
+ * The indices of the two points farthest apart, as the crow flies. With `modes` (one
+ * per point), the two who would take longest to meet: of a driver and a bus rider from
+ * the same town, the bus rider is the farther one.
+ */
+export function farthestPair(points, modes = []) {
+  const pace = (i) => (modes[i] === 'transit' ? TRANSIT_PACE : 1);
   let best = [0, 1];
-  let bestDistance = -1;
+  let longest = -1;
   for (let i = 0; i < points.length; i++) {
     for (let j = i + 1; j < points.length; j++) {
-      const distance = haversine(points[i], points[j]);
-      if (distance > bestDistance) {
-        bestDistance = distance;
+      const toMeet = haversine(points[i], points[j]) / (pace(i) + pace(j));
+      if (toMeet > longest) {
+        longest = toMeet;
         best = [i, j];
       }
     }

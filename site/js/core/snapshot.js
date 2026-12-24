@@ -98,6 +98,8 @@ export function makeSnapshot({ at, points, privatePoints = [], result, query }) 
     },
     route: group ? null : routeOut(result.route, privatePoints),
     notices: result.notices.filter((n) => SNAPSHOT_NOTICES.includes(n)),
+    // The two a group's places are judged by (core/ranking.js): the points here may be rounded.
+    ...(group && result.places[0]?.pair && { pair: [...result.places[0].pair] }),
     places: result.places.map((p) => ({
       id: p.id,
       name: p.name,
@@ -202,6 +204,11 @@ export function parseSnapshot(value) {
     if (n > 2 || !Array.isArray(s.route) || s.route.length < 2 || s.route.length > MAX_ROUTE_POINTS) return null;
     if (!s.route.every((p) => Array.isArray(p) && p.length === 2 && isCoord(p[0], p[1]))) return null;
   }
+  const { pair } = s;
+  if (pair !== undefined) {
+    if (n < 3 || !Array.isArray(pair) || pair.length !== 2 || pair[0] === pair[1]) return null;
+    if (!pair.every((i) => Number.isInteger(i) && i >= 0 && i < n)) return null;
+  }
   if (!Array.isArray(s.notices) || !s.notices.every((x) => SNAPSHOT_NOTICES.includes(x))) return null;
   if (!Array.isArray(s.places) || s.places.length > MAX_PLACES) return null;
   const places = [];
@@ -249,6 +256,7 @@ export function parseSnapshot(value) {
     balance: { time: balance.time, reliable: balance.reliable },
     route: s.route ? s.route.map(([lat, lng]) => [lat, lng]) : null,
     notices: [...new Set(s.notices)],
+    ...(pair && { pair: [...pair] }),
     places,
   };
 }
@@ -291,7 +299,8 @@ export function snapshotToSearch(s, now = new Date()) {
     notices: [...s.notices],
     sharedAt: new Date(s.at),
   };
-  const farthest = farthestPair(points);
+  // Results stored by an app from before `pair` don't say.
+  const pair = s.pair ?? farthestPair(points, usedModes);
   const result = group
     ? {
         ...common,
@@ -299,7 +308,7 @@ export function snapshotToSearch(s, now = new Date()) {
         points: points.map(({ lat, lng }) => ({ lat, lng })),
         modes: usedModes,
         route: null,
-        places: s.places.map(({ times, ...p }) => ({ ...openNowOf(p), ...groupTimes(times, farthest) })),
+        places: s.places.map(({ times, ...p }) => ({ ...openNowOf(p), ...groupTimes(times, pair) })),
       }
     : {
         ...common,

@@ -153,34 +153,55 @@ const fromPoint = (labels, i) => (labels?.[i] ? `מ${labels[i]}` : `מנקודה
 function emptyText(cutOff, labels) {
   if (!cutOff?.length) return 'לא מצאנו מקומות מתאימים, גם אחרי שהרחבנו את החיפוש סביב האמצע. אפשר לבחור עוד סוגי מקומות, או לכבות סינון אם הוא פעיל.';
   const from = cutOff.map((i) => fromPoint(labels, i)).join(' ו');
-  return `לא מצאנו דרך ${from} לשאר נקודות היציאה, אז אין מקום שכולם יכולים להגיע אליו. כדאי לבדוק שזו הכתובת הנכונה.`;
+  return `לא מצאנו דרך ${from} לשאר נקודות היציאה, אז אין מקום שכולם יכולים להגיע אליו. ${cutOff.length > 1 ? 'כדאי לבדוק שאלה הכתובות הנכונות.' : 'כדאי לבדוק שזו הכתובת הנכונה.'}`;
 }
 
 /** Trips this close (seconds) are said to take the same time. */
 const SAME_TIME_SEC = 60;
+/** From this many names on, "everyone else" says it better. */
+const MANY_NAMES = 3;
 
 /**
  * For a group, said of the two who are farthest apart: "אותו זמן מירושלים ומירוחם,
- * ומנטע פחות", or "12 דק׳ יותר מירושלים מאשר מירוחם, ומנטע פחות". Anyone else whose
- * trip is as long as the longest is named with it.
+ * ומנטע פחות", or "12 דק׳ יותר מירושלים מאשר מירוחם, ומנטע פחות". Whoever's trip is as
+ * long as the longest is named with it, and as short as the shorter one's, with that;
+ * "less" is less than all of those. (Someone in between isn't mentioned: the card has
+ * everyone's times.)
  */
 export function groupFairnessText({ times, pair, diff }, labels = []) {
   const { longer, shorter } = fairTrips(times, pair);
   const level = fairnessLevel(longer, shorter);
-  /** "מחיפה, מתל אביב ומירושלים" */
-  const names = (sides) => {
-    const from = sides.map((i) => fromPoint(labels, i));
-    return from.length > 1 ? `${from.slice(0, -1).join(', ')} ו${from[from.length - 1]}` : from[0];
-  };
-  const all = times.map((_, i) => i);
-  const longest = all.filter((i) => longer - times[i] < SAME_TIME_SEC);
-  if (longest.length === all.length) return { level, text: 'אותו זמן נסיעה לכולם' };
-  const nearer = pair.find((i) => times[i] === shorter);
   const same = diff < SAME_TIME_SEC;
-  const others = all.filter((i) => !longest.includes(i) && (same || i !== nearer));
-  const less = !others.length ? '' : others.length === 1 ? `, ו${names(others)} פחות` : ', ומהשאר פחות';
-  const text = same ? `אותו זמן ${names(longest)}` : `${formatDuration(diff)} יותר ${names(longest)} מאשר ${names([nearer])}`;
-  return { level, text: text + less };
+  const groupOf = (t) => {
+    if (longer - t < SAME_TIME_SEC) return 'long';
+    if (!same && Math.abs(t - shorter) < SAME_TIME_SEC) return 'short';
+    return t < shorter ? 'less' : 'between';
+  };
+  const groups = { long: [], short: [], less: [], between: [] };
+  times.forEach((t, i) => groups[groupOf(t)].push(i));
+  const { long, short, less, between } = groups;
+  if (long.length === times.length) return { level, text: 'אותו זמן נסיעה לכולם' };
+
+  /** "מחיפה, מתל אביב ומירושלים": a name two of them share is said once, or with its letter when their trips differ. */
+  const names = (sides) => {
+    const from = sides.map((i) => {
+      const shared = labels[i] && labels.some((label, k) => label === labels[i] && !sides.includes(k));
+      return fromPoint(labels, i) + (shared ? ` (${SIDE_LETTERS[i]}׳)` : '');
+    });
+    const each = from.filter((name, k) => from.indexOf(name) === k);
+    return each.length > 1 ? `${each.slice(0, -1).join(', ')} ו${each[each.length - 1]}` : each[0];
+  };
+  let text;
+  if (same) {
+    if (long.length >= MANY_NAMES && less.length === 1) return { level, text: `אותו זמן מכולם, רק ${names(less)} פחות` };
+    text = `אותו זמן ${names(long)}`;
+  } else {
+    const nobodyElse = !less.length && !between.length;
+    if (nobodyElse && long.length >= MANY_NAMES) return { level, text: `${formatDuration(diff)} פחות ${names(short)} מאשר מכל השאר` };
+    text = `${formatDuration(diff)} יותר ${names(long)} מאשר ${nobodyElse && short.length >= MANY_NAMES ? 'מכל השאר' : names(short)}`;
+  }
+  if (less.length) text += less.length > 1 && !between.length ? ', ומהשאר פחות' : `, ו${names(less)} פחות`;
+  return { level, text };
 }
 
 /**
