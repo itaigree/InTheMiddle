@@ -277,7 +277,11 @@ export async function findMiddle(query, provider, { onProgress = () => {} } = {}
     }
     // There is transit along the way, but none of the places, near or far, can be
     // reached by it: driving after all, to the same places, nearest the middle first.
-    const stranded = ranked.length || !checked.size ? [] : transitSides().filter((key) => !reached.has(key));
+    // When each side got somewhere, but nowhere the other did (only walks on Shabbat, to
+    // places near its own start), both drive: nothing would come of it by transit.
+    const byTransit = ranked.length || !checked.size ? [] : transitSides();
+    const nowhere = byTransit.filter((key) => !reached.has(key));
+    const stranded = nowhere.length ? nowhere : byTransit;
     if (!stranded.length) break;
     addNotice('transit-no-service');
     if (stranded.includes('a')) modeA = 'car';

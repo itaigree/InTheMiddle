@@ -276,7 +276,10 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
     }
     // There is transit around the middle, but none of the places, near or far, can be
     // reached by it: driving after all, to the same places, nearest the middle first.
-    const stranded = ranked.length || !checked.size ? [] : modes.map((_, i) => i).filter((i) => modes[i] === 'transit' && !reached.has(i));
+    // (All of those by transit, when each got somewhere but nowhere everyone did.)
+    const byTransit = ranked.length || !checked.size ? [] : modes.map((_, i) => i).filter((i) => modes[i] === 'transit');
+    const nowhere = byTransit.filter((i) => !reached.has(i));
+    const stranded = nowhere.length ? nowhere : byTransit;
     if (!stranded.length) break;
     addNotice('transit-no-service');
     for (const i of stranded) modes[i] = 'car';

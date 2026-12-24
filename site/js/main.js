@@ -883,7 +883,12 @@ async function runSearch({ request = null, redo = false, background = false, pic
         const loc = found[i];
         // (A re-run may outlive an extra point's field: the user removed it.)
         const side = sides[key];
-        if (!loc) missing.push({ key, ...endpoint });
+        // (With the coordinates the field holds now: an earlier try of this same search,
+        // on Google, may have found the place and stored them.)
+        if (!loc) {
+          const unchanged = side?.input.value.trim() === endpoint.text;
+          missing.push({ key, text: endpoint.text, location: unchanged ? side.location : endpoint.location });
+        }
         // Remember the coordinates while the field still says the same thing, and the
         // user hasn't given it other coordinates since (e.g. "my location" again).
         else if (side && side.input.value.trim() === endpoint.text && side.location === endpoint.location) {

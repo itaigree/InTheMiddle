@@ -442,6 +442,26 @@ test('no place, near or far, that transit reaches: driving, to the places neares
   assert.equal(new Set(radii).size, radii.length);
 });
 
+test('both by transit, each reaching only places near its own start (walks on Shabbat): both drive', async () => {
+  const A = { label: 'א', lat: 32.0853, lng: 34.7818 };
+  const B = { label: 'ב', lat: 32.0853, lng: 34.8650 }; // about 8 km apart
+  const provider = fakeProvider();
+  const { travelTimes } = provider;
+  provider.searchPlaces = async (center, radius) =>
+    Array.from({ length: 41 }, (_, i) => ({ id: `p${i}`, name: `p ${i}`, category: 'cafe', lat: center.lat, lng: center.lng + (i - 20) * 0.003, source: 'fake' }))
+      .filter((p) => haversine(center, p) <= radius);
+  provider.travelTimes = async (origins, destinations, mode, opts) => {
+    const rows = await travelTimes(origins, destinations, mode, opts);
+    // (8 destinations: the points along the route, where transit does run.)
+    if (mode !== 'transit' || destinations.length === 8) return rows;
+    return rows.map((row, i) => row.map((t, j) => (haversine(origins[i], destinations[j]) < 2500 ? t : null)));
+  };
+  const result = await findMiddle({ ...baseQuery, a: A, b: B, modeA: 'transit', modeB: 'transit' }, provider);
+  assert.deepEqual([result.modeA, result.modeB], ['car', 'car']);
+  assert.ok(result.notices.includes('transit-no-service'));
+  assert.ok(result.places.length > 0);
+});
+
 test('a slow transit side that no place can be reached by: the middle moves back for driving', async () => {
   const provider = transitGap(fakeProvider({ transitSpeed: 5 }), { near: 100_000 });
   const result = await findMiddle({ ...baseQuery, modeB: 'transit' }, provider);

@@ -1466,6 +1466,21 @@ test('Google quota exhausted mid-search: switches to OpenStreetMap and remembers
   await context.close();
 });
 
+test('Google quota exhausted mid-search, and the free maps do not know the address: the error says so', async () => {
+  const { page, context } = await openApp({ key: 'TEST_KEY', google: { quota: 'nearby' } });
+  await context.route('https://photon.komoot.io/api/**', (route) => {
+    if (!new URL(route.request().url()).searchParams.get('q').includes('חיפה')) return route.fallback();
+    return route.fulfill({ contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: '{"type":"FeatureCollection","features":[]}' });
+  });
+  await page.locator('#input-a').fill('חיפה');
+  await page.locator('#input-b').fill('תל אביב');
+  await page.locator('#submit').click();
+  await page.locator('#status[data-kind="error"]').waitFor();
+  assert.match(await page.locator('#status').textContent(), /לא הצלחנו למצוא את „חיפה”/);
+  assert.equal(await page.locator('#input-a').getAttribute('aria-invalid'), 'true');
+  await context.close();
+});
+
 test('Google key rejected (gm_authFailure): falls back to OpenStreetMap', async () => {
   const { page, context, osmLog } = await openApp({ key: 'BAD_KEY', google: { authFail: true } });
   await page.locator('#input-a').focus();
