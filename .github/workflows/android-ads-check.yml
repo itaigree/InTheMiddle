@@ -1,0 +1,66 @@
+name: Android ads check (temporary)
+
+# Opens the test app on an emulator and logs whether the banner loads.
+on:
+  push:
+    paths: ['.github/workflows/android-ads-check.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.14.3'
+      - name: Emulator image (in the background) and build
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes | "$SDK/sdkmanager" --install emulator platform-tools "system-images;android-35;google_apis;x86_64" > /tmp/sdk.log 2>&1) &
+          (cd android && gradle assembleDebug --no-daemon -q)
+          wait
+          tail -3 /tmp/sdk.log
+          echo no | "$SDK/avdmanager" create avd -n t -k "system-images;android-35;google_apis;x86_64" -d pixel_6
+      - name: Run
+        run: |
+          set +e
+          pip install -q pillow 2>/dev/null || sudo apt-get install -y -q python3-pil > /dev/null
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          (emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > /tmp/emu.log 2>&1 &)
+          timeout 400 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          P=io.github.itaigree.inthemiddle
+          adb install -r android/app/build/outputs/apk/debug/*.apk
+          look() { # name
+            echo "===== $1"
+            adb logcat -d -v brief | grep -E "InTheMiddle|UserMessagingPlatform|/Ads|FATAL|AndroidRuntime" | grep -v "chromium" | tail -25 || true
+            adb shell uiautomator dump /sdcard/u.xml > /dev/null 2>&1 || true
+            adb shell cat /sdcard/u.xml | sed 's/>/>\n/g' | grep -E 'id/(ad|web|root)"|גרסת בדיקה|Test Ad|AdView' | grep -oE '(text|resource-id|class|content-desc|bounds)="[^"]*"' | paste -sd' ' | head -c 2500 || true
+            echo
+            adb exec-out screencap -p > /tmp/s.png
+            python3 -c "from PIL import Image; i = Image.open('/tmp/s.png').convert('RGB'); i.resize((360, i.height * 360 // i.width)).save('/tmp/s.jpg', quality=55)"
+            echo "SHOT $1 $(base64 -w0 /tmp/s.jpg)"
+          }
+          open() { adb logcat -c; adb shell am start -W -n $P/.MainActivity | grep -E "Status|Error"; }
+          adb shell svc wifi enable; sleep 20
+          open; sleep 45; look normal
+          echo "--- again, opened without a network (the site is saved), and the network comes back"
+          adb shell am force-stop $P; adb shell run-as $P rm -rf shared_prefs
+          adb shell cmd connectivity airplane-mode enable; sleep 5
+          open; sleep 15; look offline
+          adb shell cmd connectivity airplane-mode disable; sleep 45; look back-online
+          echo "--- with an ad-blocking DNS on the phone"
+          adb shell am force-stop $P; adb shell pm clear $P
+          adb shell settings put global private_dns_mode hostname; adb shell settings put global private_dns_specifier dns.adguard-dns.com; sleep 15
+          open; sleep 50; look ad-blocking-dns

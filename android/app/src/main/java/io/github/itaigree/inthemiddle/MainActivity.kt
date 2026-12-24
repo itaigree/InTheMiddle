@@ -13,7 +13,9 @@ import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.View
+import android.view.ViewGroup.LayoutParams
 import android.webkit.GeolocationPermissions
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -29,9 +31,11 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
+import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
 import com.google.android.ump.ConsentRequestParameters
 import com.google.android.ump.UserMessagingPlatform
@@ -50,15 +54,22 @@ class MainActivity : AppCompatActivity() {
     private var bannerWidthDp = 0
     private var night = false
     private val adsStarted = AtomicBoolean(false)
+    private var consentFailed = false // the consent check got no answer: again once there is a network
+    private var noAdNote: TextView? = null
 
     // The page failed to load (no network before the site could work offline).
     private var loadFailed = false
     private var networkCallbackRegistered = false
 
-    // Back online while the offline message shows: try again by itself.
+    // Back online while the offline message shows: try again by itself. The site opens without a
+    // network once it was saved, and then only the ads are missing.
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            runOnUiThread { if (!isDestroyed && offline.visibility == View.VISIBLE) retry() }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (offline.visibility == View.VISIBLE) retry()
+                else if (consentFailed && !adsStarted.get()) startAds()
+            }
         }
     }
 
@@ -180,15 +191,24 @@ class MainActivity : AppCompatActivity() {
     /** Ask for consent where the law requires it (Google's own form), then show the banner. */
     private fun startAds() {
         val consent = UserMessagingPlatform.getConsentInformation(this)
+        consentFailed = false
         consent.requestConsentInfoUpdate(
             this,
             ConsentRequestParameters.Builder().build(),
             {
-                UserMessagingPlatform.loadAndShowConsentFormIfRequired(this) {
+                UserMessagingPlatform.loadAndShowConsentFormIfRequired(this) { error ->
                     if (consent.canRequestAds()) initAds()
+                    else showNoAd("consent form: ${error?.message ?: "status ${consent.consentStatus}"}")
                 }
             },
-            { if (consent.canRequestAds()) initAds() },
+            { error ->
+                if (consent.canRequestAds()) {
+                    initAds()
+                } else {
+                    consentFailed = true
+                    showNoAd("consent check: ${error.message} (${error.errorCode})")
+                }
+            },
         )
         // Consent given on an earlier run: no need to wait for the update.
         if (consent.canRequestAds()) initAds()
@@ -210,11 +230,31 @@ class MainActivity : AppCompatActivity() {
         val banner = AdView(this).apply {
             adUnitId = BuildConfig.ADMOB_BANNER_ID
             setAdSize(AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this@MainActivity, widthDp))
+            adListener = object : AdListener() {
+                override fun onAdLoaded() = hideNoAd()
+                override fun onAdFailedToLoad(error: LoadAdError) = showNoAd("${error.message} (${error.code})")
+            }
         }
         adBox.removeAllViews()
         adBox.addView(banner)
         banner.loadAd(AdRequest.Builder().build())
         adView = banner
+    }
+
+    /** The test build says under the page why there is no ad; the one for the store just has none. */
+    private fun showNoAd(reason: String) {
+        if (!BuildConfig.DEBUG) return
+        Log.w("InTheMiddle", "No ad: $reason")
+        val note = noAdNote ?: TextView(this).apply {
+            setPadding(24, 12, 24, 12)
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text))
+        }.also { noAdNote = it }
+        note.text = getString(R.string.no_ad, reason)
+        if (note.parent == null) adBox.addView(note, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun hideNoAd() {
+        noAdNote?.let { adBox.removeView(it) }
     }
 
     private fun openOutside(url: Uri) {
@@ -284,7 +324,9 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.root).setBackgroundColor(background)
         offline.setBackgroundColor(background)
-        findViewById<TextView>(R.id.offline_text).setTextColor(ContextCompat.getColor(this, R.color.text))
+        val text = ContextCompat.getColor(this, R.color.text)
+        findViewById<TextView>(R.id.offline_text).setTextColor(text)
+        noAdNote?.setTextColor(text)
     }
 
     override fun onDestroy() {
