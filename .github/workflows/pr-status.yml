@@ -1,0 +1,108 @@
+name: PR status
+
+# Where the project stands is written once, at the top of each pull request's description (four Hebrew
+# lines, see .github/pull_request_template.md). This check fails while they are missing or not filled in,
+# and main requires it, so a pull request can't be merged without them. It runs again on every edit of the
+# description. One file, no checkout: copy it as it is to another repo.
+on:
+  pull_request:
+    types: [opened, reopened, edited, synchronize, ready_for_review]
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: pr-status-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-status:
+    name: pr-status
+    # Ticking a box on a merged pull request edits it too: nothing to check by then
+    if: github.event.pull_request.state == 'open'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The description says where the project stands
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        shell: node {0}
+        run: |
+          const FIELDS = ['מצב', 'ממך', 'החלטה', 'הצעד הבא'];
+          const EXAMPLE = [
+            '**מצב:** <where the project stands once this is merged, one line in Hebrew>',
+            '**ממך:** כלום   (or, on the lines below it, one "- [ ] ..." per thing only the owner can do)',
+            '**החלטה:** אין   (or the question, with its question mark, the options and your recommendation)',
+            '**הצעד הבא:** <what happens next, one line>',
+          ].join('\n');
+
+          // The placeholders of the example above, and lines holding nothing but "...", TODO or TBD
+          const PLACEHOLDER = /<where the project stands|<what happens next|\(or, on the lines below|\(or the question, with its|^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[ xX]\]\s*)?(?:\.{3}|…|TODO|TBD)\s*$/m;
+          const LONG = ['ממך', 'החלטה'];
+          const BOX = /^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s+\S/m;
+          const NOTHING = /^(?:[-*+] )?[*_]*(?:כלום|אין)[*_]*[ \t]*(?:[.!,;(–—-].*)?$/;
+          const DECIDED = /^(?:[-*+] )?[*_]*הוחלט/;
+          // "**מצב:** text", "**מצב**: text" or "מצב: text" at the start of a line, also in a list or a quote
+          const FIELD = new RegExp('^\\s*(?:[-*+>]\\s+)?(?:\\*\\*)?(' + FIELDS.join('|') + ')(?:\\*\\*)?\\s*:(?:\\*\\*)?[ \\t]*(.*)$');
+
+          // The description as it is now, not as it was when this run was triggered: a re-run of an old run
+          // must not judge old text. (Passed in as an env value, it would also be printed in the public log.)
+          async function description() {
+            const url = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/pulls/${process.env.NUMBER}`;
+            for (let tries = 1; ; tries++) {
+              try {
+                const res = await fetch(url, { headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: 'application/vnd.github+json' } });
+                if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
+                return (await res.json()).body || '';
+              } catch (e) {
+                if (tries === 3) throw e;
+                await new Promise(done => setTimeout(done, 2000 * tries));
+              }
+            }
+          }
+
+          function read(body) {
+            // Invisible direction marks, comments, code blocks and Claude Code's footer aren't part of the text
+            const lines = body.replace(/\p{Cf}/gu, '').replace(/\r/g, '').replace(/<!--[\s\S]*?-->/g, '')
+              .replace(/^```[\s\S]*?^```/gm, '').replace(/^(?:🤖 Generated with|https:\/\/claude\.ai\/code\/).*$/gmu, '').split('\n');
+            const found = {};
+            let current = null;
+            lines.forEach(line => {
+              const m = line.match(FIELD);
+              if (m && !(m[1] in found)) { current = m[1]; found[current] = [m[2]]; return; }
+              // A heading or a rule ends the field. So does a blank line after its text, except in the two fields that can be long
+              if (/^\s*(#{1,6}\s|---+\s*$)/.test(line)) current = null;
+              else if (current && line.trim()) found[current].push(line);
+              else if (current && !LONG.includes(current) && found[current].some(l => l.trim())) current = null;
+            });
+            return Object.fromEntries(Object.entries(found).map(([f, text]) => [f, text.join('\n').trim()]));
+          }
+
+          function problemsIn(status) {
+            const unfilled = t => !/[\p{L}\p{N}]/u.test(t) || PLACEHOLDER.test(t);
+            const problems = FIELDS.filter(f => !(f in status) || unfilled(status[f]))
+              .map(f => `"${f}" is ${f in status ? 'not filled in' : 'missing'}`);
+            if (problems.length) return problems;
+            if (!/[א-ת]/.test(status['מצב'])) problems.push('"מצב" must be in Hebrew');
+            if (!NOTHING.test(status['ממך']) && !BOX.test(status['ממך'])) {
+              problems.push('"ממך" must be כלום, or a list with one "- [ ] ..." per thing the owner has to do');
+            }
+            // The page the owner reads has to tell an open question from none
+            if (!NOTHING.test(status['החלטה']) && !DECIDED.test(status['החלטה']) && !status['החלטה'].includes('?')) {
+              problems.push('"החלטה" must be אין, or a question that ends with a question mark, or "הוחלט: ..."');
+            }
+            return problems;
+          }
+
+          function fail(title, message) {
+            const escaped = message.replace(/%/g, '%25').replace(/\n/g, '%0A');
+            console.log(`::error title=${title}::${escaped}`);
+            process.exitCode = 1;
+          }
+
+          description().then(body => {
+            const problems = problemsIn(read(body));
+            if (!problems.length) return console.log('All four lines are filled in.');
+            fail("The description doesn't say where the project stands", `${problems.join('; ')}.\n\nPut these four lines at the top of the pull request's description, then save it. This check runs again by itself:\n\n${EXAMPLE}`);
+          }).catch(e => fail("Couldn't read the pull request's description", `${e.message}. Run this check again.`));
