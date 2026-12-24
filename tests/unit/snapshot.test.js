@@ -128,7 +128,7 @@ test('a group snapshot: everyone\'s times, no route', () => {
     points: [haifa, telAviv, { lat: 31.25, lng: 34.79 }],
     modes: ['car', 'car', 'transit'],
     route: null,
-    places: [{ id: 'osm-node-9', name: 'קניון', lat: 32, lng: 34.9, category: 'cafe', openNow: null, closedOnShabbat: null, times: [100, 200, 300] }],
+    places: [{ id: 'osm-node-9', name: 'קניון', lat: 32, lng: 34.9, category: 'cafe', openNow: null, closedOnShabbat: null, times: [290, 100, 300] }],
   };
   const snap = makeSnapshot({
     at: 1,
@@ -140,8 +140,10 @@ test('a group snapshot: everyone\'s times, no route', () => {
   assert.equal(result.group, true);
   assert.equal(result.route, null);
   assert.deepEqual(result.modes, ['car', 'transit', 'transit']);
-  assert.deepEqual(result.places[0].times, [100, 200, 300]);
-  assert.equal(result.places[0].diff, 200);
+  assert.deepEqual(result.places[0].times, [290, 100, 300]);
+  // Judged by Haifa and Be'er Sheva, the farthest apart.
+  assert.deepEqual(result.places[0].pair, [0, 2]);
+  assert.equal(result.places[0].diff, 10);
   assert.deepEqual(q.extra, [{ label: 'באר שבע', lat: 31.25, lng: 34.79, source: 'link', mode: 'transit' }]);
 });
 

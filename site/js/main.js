@@ -43,7 +43,7 @@ const PROGRESS_TEXT = {
 };
 /** …where a search for three or more starting points says something else. */
 const GROUP_PROGRESS_TEXT = {
-  balance: 'מחפשים את האזור שבו זמני הנסיעה הכי הוגנים לכולם…',
+  balance: 'מחפשים את הנקודה ההוגנת ביותר לכולם…',
 };
 
 const NOTICE_TEXT = {
@@ -97,8 +97,8 @@ const PRIORITY_HINT = {
 };
 /** …with three or more starting points. */
 const GROUP_PRIORITY_HINT = {
-  equal: 'זמן נסיעה כמעט שווה לכולם, גם אם כולם נוסעים יותר.',
-  balanced: 'זמן דומה לכולם, בלי להאריך את הדרך.',
+  equal: 'זמן נסיעה כמעט שווה לשניים שהכי רחוקים זה מזה, גם אם כולם נוסעים יותר.',
+  balanced: 'זמן דומה לשניים שהכי רחוקים זה מזה, בלי להאריך את הדרך.',
   gap: 'מותר פער גדול יותר בין זמני הנסיעה, בשביל מקום קרוב יותר.',
 };
 const priorityHint = (priority) => (extraKeys.length ? GROUP_PRIORITY_HINT : PRIORITY_HINT)[priority];
@@ -940,7 +940,7 @@ async function runSearch({ request = null, redo = false, background = false, pic
           return true;
         };
       }
-      // Two starting points meet along the road between them; more, in the area they surround.
+      // Two starting points meet along the road between them; more, by core/group.js's rule.
       const res = query.extra.length
         ? await findGroupMiddle(groupQuery(query), provider, { onProgress: progress })
         : await findMiddle(query, provider, { onProgress: progress });

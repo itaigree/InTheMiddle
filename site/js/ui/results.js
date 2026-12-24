@@ -3,7 +3,7 @@
 import { categoryById } from '../core/categories.js';
 import { haversine } from '../core/geo.js';
 import { formatDuration, formatCount, formatRating } from '../core/format.js';
-import { fairnessLevel } from '../core/ranking.js';
+import { fairnessLevel, fairTrips } from '../core/ranking.js';
 import { wazeUrl, googleMapsUrl } from './links.js';
 import { categoryRoundel } from './category-icons.js';
 
@@ -65,7 +65,7 @@ const ORDER_TEXT = {
 };
 /** …for three or more starting points. */
 const GROUP_ORDER_TEXT = {
-  equal: 'מסודרים קודם לפי כמה זמני הנסיעה שווים לכולם.',
+  equal: 'מסודרים קודם לפי כמה זמן הנסיעה שווה לשניים שהכי רחוקים זה מזה.',
   balanced: 'מסודרים לפי כמה הם מאוזנים וקרובים לכולם.',
   gap: 'מסודרים בעיקר לפי כמה הם קרובים, גם אם יש פער בין זמני הנסיעה.',
 };
@@ -78,7 +78,7 @@ export function renderSummary(container, result) {
   const fromMiddle = (p) => haversine(result.midpoint, p);
   const area = guessAreaName([...result.places].sort((x, y) => fromMiddle(x) - fromMiddle(y)));
   if (result.group) {
-    // A group's middle is where the longest trip is shortest: say how long that is.
+    // Only the two who are farthest apart travel about the same: say how long the longest trip is.
     if (area) container.append('נקודת האמצע נמצאת באזור ', el('strong', null, area), '. ');
     if (Number.isFinite(time)) {
       container.append(`הנסיעה הארוכה ביותר ${area ? 'אליה' : 'לנקודת האמצע'}: בערך `, el('strong', null, formatDuration(time)), '. ');
@@ -156,12 +156,31 @@ function emptyText(cutOff, labels) {
   return `לא מצאנו דרך ${from} לשאר נקודות היציאה, אז אין מקום שכולם יכולים להגיע אליו. כדאי לבדוק שזו הכתובת הנכונה.`;
 }
 
-/** For a group: the gap between the longest and the shortest trip, and whose is longest. */
-function groupFairnessText(place, labels = []) {
-  const level = fairnessLevel(place.times);
-  if (place.diff < 60) return { level, text: 'אותו זמן נסיעה לכולם' };
-  const longest = place.times.indexOf(Math.max(...place.times));
-  return { level, text: `פער של ${formatDuration(place.diff)} בין הנסיעות · הכי ארוכה ${fromPoint(labels, longest)}` };
+/** Trips this close (seconds) are said to take the same time. */
+const SAME_TIME_SEC = 60;
+
+/**
+ * For a group, said of the two who are farthest apart: "אותו זמן מירושלים ומירוחם,
+ * ומנטע פחות", or "12 דק׳ יותר מירושלים מאשר מירוחם, ומנטע פחות". Anyone else whose
+ * trip is as long as the longest is named with it.
+ */
+export function groupFairnessText({ times, pair, diff }, labels = []) {
+  const { longer, shorter } = fairTrips(times, pair);
+  const level = fairnessLevel(longer, shorter);
+  /** "מחיפה, מתל אביב ומירושלים" */
+  const names = (sides) => {
+    const from = sides.map((i) => fromPoint(labels, i));
+    return from.length > 1 ? `${from.slice(0, -1).join(', ')} ו${from[from.length - 1]}` : from[0];
+  };
+  const all = times.map((_, i) => i);
+  const longest = all.filter((i) => longer - times[i] < SAME_TIME_SEC);
+  if (longest.length === all.length) return { level, text: 'אותו זמן נסיעה לכולם' };
+  const nearer = pair.find((i) => times[i] === shorter);
+  const same = diff < SAME_TIME_SEC;
+  const others = all.filter((i) => !longest.includes(i) && (same || i !== nearer));
+  const less = !others.length ? '' : others.length === 1 ? `, ו${names(others)} פחות` : ', ומהשאר פחות';
+  const text = same ? `אותו זמן ${names(longest)}` : `${formatDuration(diff)} יותר ${names(longest)} מאשר ${names([nearer])}`;
+  return { level, text: text + less };
 }
 
 /**

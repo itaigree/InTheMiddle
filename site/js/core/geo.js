@@ -136,6 +136,22 @@ export function straightPath(a, b) {
   ];
 }
 
+/** The indices of the two points farthest apart, as the crow flies. */
+export function farthestPair(points) {
+  let best = [0, 1];
+  let bestDistance = -1;
+  for (let i = 0; i < points.length; i++) {
+    for (let j = i + 1; j < points.length; j++) {
+      const distance = haversine(points[i], points[j]);
+      if (distance > bestDistance) {
+        bestDistance = distance;
+        best = [i, j];
+      }
+    }
+  }
+  return best;
+}
+
 export function boundsOf(points) {
   const valid = points.filter(Boolean);
   if (valid.length === 0) return null;

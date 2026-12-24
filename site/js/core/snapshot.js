@@ -9,7 +9,8 @@
 
 import { CATEGORY_IDS } from './categories.js';
 import { MODES, PRIORITIES, PLACE_ID_RE, SNAPSHOT_ID_RE } from './state.js';
-import { haversine, metersFrom } from './geo.js';
+import { haversine, metersFrom, farthestPair } from './geo.js';
+import { groupTimes } from './ranking.js';
 import { openFromOsm } from './shabbat.js';
 
 export const SNAPSHOT_VERSION = 1;
@@ -290,6 +291,7 @@ export function snapshotToSearch(s, now = new Date()) {
     notices: [...s.notices],
     sharedAt: new Date(s.at),
   };
+  const farthest = farthestPair(points);
   const result = group
     ? {
         ...common,
@@ -297,7 +299,7 @@ export function snapshotToSearch(s, now = new Date()) {
         points: points.map(({ lat, lng }) => ({ lat, lng })),
         modes: usedModes,
         route: null,
-        places: s.places.map(({ times, ...p }) => ({ ...openNowOf(p), times, diff: Math.max(...times) - Math.min(...times) })),
+        places: s.places.map(({ times, ...p }) => ({ ...openNowOf(p), ...groupTimes(times, farthest) })),
       }
     : {
         ...common,

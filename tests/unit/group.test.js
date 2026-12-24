@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { findGroupMiddle, cutOffSides, enclosingCircle, ringAround, fairestPoint, MAX_POINTS } from '../../site/js/core/group.js';
-import { haversine, offsetMeters, metersFrom } from '../../site/js/core/geo.js';
+import { haversine, offsetMeters, metersFrom, farthestPair } from '../../site/js/core/geo.js';
 import { rerankPlaces } from '../../site/js/core/ranking.js';
 import { prepare, beyondGreenLine } from '../../site/js/core/green-line.js';
 import { ProviderUnavailableError, ProviderRequestError } from '../../site/js/providers/errors.js';
@@ -11,6 +11,11 @@ const CENTRE = { lat: 32.4, lng: 35.0 };
 const TRIANGLE = ringAround(CENTRE, 30000, 3).map((p, i) => ({ label: `נקודה ${i + 1}`, ...p }));
 const TLV = { label: 'תל אביב', lat: 32.0853, lng: 34.7818 };
 const RAMAT_GAN = { label: 'רמת גן', lat: 32.0823, lng: 34.8106 };
+const JERUSALEM = { label: 'ירושלים', lat: 31.7784, lng: 35.2066 };
+const YERUHAM = { label: 'ירוחם', lat: 30.9876, lng: 34.9295 };
+const KIRYAT_GAT = { label: 'קריית גת', lat: 31.61, lng: 34.7642 };
+/** Jerusalem and Yeruham are farthest apart; Kiryat Gat is nearer their middle than they are. */
+const PAIR_AND_ONE = [JERUSALEM, YERUHAM, KIRYAT_GAT];
 const BEER_SHEVA = { label: 'באר שבע', lat: 31.2518, lng: 34.7913 };
 const HAIFA = { label: 'חיפה', lat: 32.794, lng: 34.9896 };
 
@@ -30,16 +35,22 @@ function fakeProvider({
   placesPerCategory = 5,
   maxCandidates,
   failPlaces = false,
+  road = 'timed', // 'untimed' (a route without times along it), 'none', or 'down'
 } = {}) {
-  const calls = { travelTimes: [], searchPlaces: [] };
+  const calls = { route: 0, travelTimes: [], searchPlaces: [] };
   let transitCalls = 0;
   return {
     id: 'fake',
     supportsTransit: transit,
     maxCandidates,
     calls,
-    async route() {
-      throw new Error('a group search does not ask for a route');
+    async route(a, b) {
+      calls.route++;
+      if (road === 'down') throw new ProviderRequestError('route server down');
+      if (road === 'none') return null;
+      const meters = haversine(a, b);
+      const middle = { lat: (a.lat + b.lat) / 2, lng: (a.lng + b.lng) / 2 };
+      return { path: [a, middle, b], ...(road === 'timed' && { timeline: [0, meters / 40, meters / 20] }), distanceMeters: meters, durationSec: meters / 20 };
     },
     async travelTimes(origins, destinations, mode) {
       calls.travelTimes.push({ origins: origins.length, destinations: destinations.length, mode });
@@ -181,10 +192,10 @@ test('people around a point meet at that point, and places carry everyone\'s tim
   assert.equal(result.places.length, 10);
   for (const p of result.places) {
     assert.equal(p.times.length, 3);
-    assert.equal(p.diff, Math.max(...p.times) - Math.min(...p.times));
+    assert.deepEqual(p.pair, farthestPair(TRIANGLE));
+    assert.equal(p.diff, Math.max(...p.times) - Math.min(p.times[p.pair[0]], p.times[p.pair[1]]));
   }
   for (let i = 1; i < result.places.length; i++) assert.ok(result.places[i - 1].score <= result.places[i].score);
-  // No route: never asked for.
   assert.deepEqual(result.modes, ['car', 'car', 'car']);
 });
 
@@ -220,17 +231,159 @@ test('a slower side pulls the middle toward it', async () => {
   assert.ok(Math.max(...times) - Math.min(...times) < 300);
 });
 
-test('everyone driving: one travel-time request per stage, all sides together', async () => {
+test('three about as far apart: two of them\'s middle leaves the third further, so the area is searched', async () => {
   const provider = fakeProvider();
   await findGroupMiddle(baseQuery, provider);
+  assert.equal(provider.calls.route, 1);
+  // One travel-time request per stage, all sides together.
   assert.deepEqual(
     provider.calls.travelTimes.map((c) => [c.origins, c.destinations, c.mode]),
     [
+      [3, 1, 'car'], // everyone to the middle of two of them: the third travels longer
       [3, 7, 'car'], // the centre and the first ring
       [3, 6, 'car'], // the tighter ring
       [3, 10, 'car'], // the places
     ],
   );
+});
+
+test('farthestPair picks the two farthest apart', () => {
+  assert.deepEqual(farthestPair([KIRYAT_GAT, JERUSALEM, TLV, YERUHAM]), [2, 3]);
+  assert.deepEqual(farthestPair([KIRYAT_GAT, JERUSALEM, YERUHAM]), [1, 2]);
+  assert.deepEqual(farthestPair([TLV, RAMAT_GAN, BEER_SHEVA]), [0, 2]);
+  assert.deepEqual(farthestPair([TLV, TLV]), [0, 1]);
+});
+
+test('the two farthest apart meet halfway in time, and someone nearer just travels less', async () => {
+  for (const road of ['timed', 'untimed']) {
+    const provider = fakeProvider({ road });
+    const result = await findGroupMiddle({ ...baseQuery, points: PAIR_AND_ONE }, provider);
+    const [toJerusalem, toYeruham, toKiryatGat] = PAIR_AND_ONE.map((p) => haversine(result.midpoint, p));
+    assert.ok(Math.abs(toJerusalem - toYeruham) < 0.03 * toJerusalem, `${toJerusalem} vs ${toYeruham}`);
+    assert.ok(toKiryatGat < toJerusalem);
+    assert.ok(result.balance.reliable);
+    assert.ok(Math.abs(result.balance.time - toJerusalem / 20) < 30);
+    assert.equal(provider.calls.route, 1);
+    // No search of the area: everyone to that middle, then to the places. The times
+    // along the road come with it; without them, those two are timed to 8 points on it.
+    assert.deepEqual(
+      provider.calls.travelTimes.map((c) => [c.origins, c.destinations]),
+      [...(road === 'timed' ? [] : [[2, 8]]), [3, 1], [3, 10]],
+    );
+    const [j, y, k] = result.places[0].times;
+    assert.ok(Math.abs(j - y) < 10 * 60, `${j} vs ${y}`);
+    assert.ok(k < Math.min(j, y));
+  }
+});
+
+test('the farthest two\'s middle isn\'t the group\'s when they don\'t travel about the same to it', async () => {
+  // The road's own times are wrong for Jerusalem, which takes twice as long by the table.
+  const provider = fakeProvider({ speeds: new Map([[key(JERUSALEM), 10]]) });
+  const result = await findGroupMiddle({ ...baseQuery, points: PAIR_AND_ONE }, provider);
+  assert.ok(provider.calls.travelTimes.some((c) => c.destinations === 7));
+  const middle = { lat: (JERUSALEM.lat + YERUHAM.lat) / 2, lng: (JERUSALEM.lng + YERUHAM.lng) / 2 };
+  const longest = (at) => Math.max(...PAIR_AND_ONE.map((p, i) => haversine(at, p) / (i ? 20 : 10)));
+  assert.ok(longest(result.midpoint) < longest(middle) - 60);
+});
+
+test('no road between the farthest two, or no route server: the area is searched', async () => {
+  for (const road of ['none', 'down']) {
+    const provider = fakeProvider({ road });
+    const result = await findGroupMiddle({ ...baseQuery, points: PAIR_AND_ONE }, provider);
+    assert.deepEqual(provider.calls.travelTimes.map((c) => c.destinations), [7, 6, 10]);
+    assert.ok(result.balance.reliable);
+    assert.ok(result.places.length > 0);
+  }
+});
+
+test('no transit today: whoever asked for it drives, and the middle is the one for drivers', async () => {
+  const drivers = await findGroupMiddle({ ...baseQuery, points: PAIR_AND_ONE }, fakeProvider());
+  for (const options of [{ transitWorks: false }, { transitThrows: 'always' }]) {
+    for (const modes of [['car', 'car', 'transit'], ['transit', 'car', 'car'], ['transit', 'transit', 'transit']]) {
+      const provider = fakeProvider(options);
+      const result = await findGroupMiddle({ ...baseQuery, points: PAIR_AND_ONE, modes }, provider);
+      assert.deepEqual(result.modes, ['car', 'car', 'car']);
+      assert.deepEqual(result.notices, [options.transitThrows ? 'transit-error' : 'transit-no-service']);
+      assert.ok(haversine(result.midpoint, drivers.midpoint) < 1, `${modes}: ${haversine(result.midpoint, drivers.midpoint).toFixed(0)} m off`);
+      // Found out in the first ring at the latest: no second one.
+      assert.ok(provider.calls.travelTimes.every((c) => c.destinations !== 6), `${modes}`);
+    }
+  }
+});
+
+test('one of the farthest two goes by transit, slower: the middle is nearer them, and may be where no bus stops', async () => {
+  const base = fakeProvider({ transitSpeed: 12 });
+  const provider = {
+    ...base,
+    // The bus reaches the 8 points along the road and the places, not the exact middle.
+    async travelTimes(origins, destinations, mode) {
+      const rows = await base.travelTimes(origins, destinations, mode);
+      return mode === 'transit' && destinations.length === 1 ? rows.map(() => [null]) : rows;
+    },
+  };
+  const result = await findGroupMiddle({ ...baseQuery, points: PAIR_AND_ONE, modes: ['transit', 'car', 'car'] }, provider);
+  assert.deepEqual(result.modes, ['transit', 'car', 'car']);
+  assert.ok(Math.abs(haversine(result.midpoint, JERUSALEM) / 12 - haversine(result.midpoint, YERUHAM) / 20) < 60);
+  assert.ok(base.calls.travelTimes.every((c) => c.destinations !== 7));
+});
+
+test('two from one area and one far off: the places shown first are halfway, not nearer the one', async () => {
+  const provider = fakeProvider();
+  // Places all along the way, 5 km apart, whatever the radius.
+  provider.searchPlaces = async (center) =>
+    [-3, -2, -1, 0, 1, 2, 3].map((k) => ({ id: `p${k}`, name: `p${k}`, category: 'cafe', source: 'fake', lat: center.lat + k * 0.045 * 0.99, lng: center.lng }));
+  const result = await findGroupMiddle({ ...baseQuery, points: [TLV, RAMAT_GAN, BEER_SHEVA], priority: 'equal' }, provider);
+  assert.equal(result.places[0].id, 'p0');
+  const nearBeerSheva = result.places.find((p) => p.id === 'p-3');
+  assert.ok(nearBeerSheva.diff > 20 * 60, `${nearBeerSheva.diff}`);
+});
+
+test('a bus time to the middle was a guess, and no place is reached by bus: the middle for driving', async () => {
+  const drivers = await findGroupMiddle({ ...baseQuery, points: PAIR_AND_ONE }, fakeProvider());
+  const base = fakeProvider({ transitSpeed: 8 });
+  const provider = {
+    ...base,
+    // The bus passes along the road, but stops neither at the middle nor at any place.
+    async travelTimes(origins, destinations, mode) {
+      const rows = await base.travelTimes(origins, destinations, mode);
+      return mode === 'transit' && destinations.length !== 8 ? rows.map((row) => row.map(() => null)) : rows;
+    },
+  };
+  const result = await findGroupMiddle({ ...baseQuery, points: PAIR_AND_ONE, modes: ['transit', 'car', 'car'] }, provider);
+  assert.deepEqual(result.modes, ['car', 'car', 'car']);
+  assert.deepEqual(result.notices, ['transit-no-service']);
+  assert.ok(haversine(result.midpoint, drivers.midpoint) < 1, `${haversine(result.midpoint, drivers.midpoint).toFixed(0)} m off`);
+  assert.ok(result.places.length > 0);
+});
+
+test('everyone from one place meets there', async () => {
+  const result = await findGroupMiddle({ ...baseQuery, points: [TLV, { ...TLV }, { ...TLV }] }, fakeProvider());
+  assert.ok(haversine(result.midpoint, TLV) < 1);
+  assert.equal(result.balance.time, 0);
+  assert.ok(result.places.length > 0);
+});
+
+test('Green Line filter: the farthest two\'s middle is found along a road that goes around', async () => {
+  // The straight road between them is beyond the line for 16 km; the one further west isn't.
+  const middle = { lat: (JERUSALEM.lat + YERUHAM.lat) / 2, lng: (JERUSALEM.lng + YERUHAM.lng) / 2 };
+  const areas = squareAround(middle, 8000);
+  const west = offsetMeters(middle, -20000, 0);
+  const base = fakeProvider();
+  const provider = {
+    ...base,
+    async routes(a, b) {
+      const legs = [haversine(a, west), haversine(west, b)];
+      const around = { path: [a, west, b], timeline: [0, legs[0] / 20, (legs[0] + legs[1]) / 20], distanceMeters: legs[0] + legs[1], durationSec: (legs[0] + legs[1]) / 20 };
+      return [await base.route(a, b), around];
+    },
+  };
+  const result = await findGroupMiddle({ ...baseQuery, points: PAIR_AND_ONE, avoidAreas: areas }, provider);
+  assert.ok(!beyondGreenLine(areas, result.midpoint));
+  // Halfway along that road: on its first, longer part.
+  const half = (haversine(JERUSALEM, west) + haversine(west, YERUHAM)) / 2;
+  assert.ok(Math.abs(haversine(JERUSALEM, result.midpoint) - half) < 500);
+  assert.ok(Math.abs(haversine(JERUSALEM, result.midpoint) + haversine(result.midpoint, west) - haversine(JERUSALEM, west)) < 100);
+  assert.deepEqual(result.notices, ['green-line-places-only', 'bypass']);
 });
 
 test('mixed modes: one request per mode', async () => {
@@ -270,7 +423,7 @@ test('transit failing after the first ring re-times that side\'s earlier points 
   // A slow transit side: the first ring pulls the middle toward it. When transit
   // fails on the second ring, the first ring must be timed again by car, or the
   // middle would be chosen from transit times for some points and driving for others.
-  const provider = fakeProvider({ transitThrows: 2, transitSpeed: 8 });
+  const provider = fakeProvider({ road: 'down', transitThrows: 2, transitSpeed: 8 });
   const result = await findGroupMiddle({ ...baseQuery, modes: ['transit', 'car', 'car'] }, provider);
   assert.deepEqual(result.modes, ['car', 'car', 'car']);
   const carOnly = provider.calls.travelTimes.filter((c) => c.mode === 'car' && c.origins === 1);
@@ -331,7 +484,7 @@ test('a place filter drops places before they are timed', async () => {
 });
 
 test('nowhere everyone can reach: the plain centre, marked unreliable', async () => {
-  const result = await findGroupMiddle(baseQuery, fakeProvider({ unreachableFrom: TRIANGLE[1] }));
+  const result = await findGroupMiddle(baseQuery, fakeProvider({ road: 'none', unreachableFrom: TRIANGLE[1] }));
   assert.equal(result.balance.reliable, false);
   assert.equal(result.balance.time, null);
   assert.ok(haversine(result.midpoint, CENTRE) < 100);
@@ -346,7 +499,7 @@ test('someone cut off from everywhere the others reach: no place search is paid 
   assert.deepEqual(result.places, []);
   assert.equal(result.balance.reliable, false);
   assert.equal(provider.calls.searchPlaces.length, 0);
-  assert.ok(provider.calls.travelTimes.every((c) => c.destinations === 7), JSON.stringify(provider.calls.travelTimes));
+  assert.deepEqual(provider.calls.travelTimes.map((c) => c.destinations), [1, 7]);
   assert.ok(!result.notices.includes('widened'));
   // And who it is, for the page to say.
   assert.deepEqual(result.cutOff, [1]);
@@ -370,7 +523,7 @@ test('cutOffSides: who has no road to the rest', () => {
 
 test('no point everyone reaches, but by public transport: the places are still looked for', async () => {
   // The bus stops at only one of the points, where the road from the third is closed.
-  const base = fakeProvider();
+  const base = fakeProvider({ road: 'down' });
   const provider = {
     ...base,
     async travelTimes(origins, destinations, mode) {
@@ -469,8 +622,8 @@ test('Green Line filter: the middle stays out of the areas, with a notice', asyn
   const result = await findGroupMiddle({ ...baseQuery, avoidAreas: areas }, provider);
   assert.ok(!beyondGreenLine(areas, result.midpoint));
   assert.ok(result.notices.includes('green-line-places-only'));
-  // The centre itself was never timed: only the six ring points.
-  assert.equal(provider.calls.travelTimes[0].destinations, 6);
+  // After the farthest two's middle, the centre itself was never timed: only the six ring points.
+  assert.deepEqual(provider.calls.travelTimes.slice(0, 2).map((c) => c.destinations), [1, 6]);
 });
 
 test('Green Line filter: the whole first ring beyond the line looks further out', async () => {
@@ -480,7 +633,7 @@ test('Green Line filter: the whole first ring beyond the line looks further out'
   assert.ok(!beyondGreenLine(areas, result.midpoint));
   assert.ok(result.balance.reliable);
   // Nothing timed in the first ring; the wider one (24 km out) is all outside the square.
-  assert.equal(provider.calls.travelTimes[0].destinations, 6);
+  assert.deepEqual(provider.calls.travelTimes.slice(0, 2).map((c) => c.destinations), [1, 6]);
   assert.ok(haversine(result.midpoint, CENTRE) > 18000);
 });
 
