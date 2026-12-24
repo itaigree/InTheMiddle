@@ -34,6 +34,11 @@ const FIRST_RING = 0.4;
 const MIN_RING_M = 1500;
 /** A straight line underestimates the road; scale it to a typical detour (as search.js does). */
 const ROAD_FACTOR = 1.3;
+/**
+ * A sample the provider timed from a road farther off than this (e.g. one at sea)
+ * moves to that road: the times are the road's, and the middle shouldn't be in the water.
+ */
+const SNAP_MOVE_M = 500;
 
 const isTime = (t) => typeof t === 'number' && Number.isFinite(t) && t >= 0;
 
@@ -142,11 +147,13 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
    * Travel times (seconds) from each side to `dests`, as rows[side][dest]: one
    * request per mode. Sides in `reuse` (side -> row) keep the row they have. A
    * transit request that fails outright (as opposed to finding no service)
-   * yields nulls and lists its sides in `failed`.
+   * yields nulls and lists its sides in `failed`. `snapped` is where the provider
+   * met the road for each of `dests`, when it says (see providers/README.md).
    */
   async function timesFrom(dests, reuse = {}) {
     const rows = points.map((_, i) => reuse[i] || null);
     const failed = [];
+    let snapped = null;
     const byMode = new Map();
     rows.forEach((row, i) => {
       if (row) return;
@@ -163,10 +170,10 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
             return k >= 0 ? k : origins.push(points[i]) - 1;
           });
           const m = await provider.travelTimes(origins, dests, mode, opts);
-          // A copy each: sample() later pushes onto every side's row.
           sides.forEach((i, k) => {
-            rows[i] = m[at[k]] ? [...m[at[k]]] : dests.map(() => null);
+            rows[i] = m[at[k]] || dests.map(() => null);
           });
+          if (m.snapped) snapped = m.snapped;
         } catch (err) {
           if (mode !== 'transit' || err instanceof ProviderUnavailableError || isAbortError(err)) throw err;
           console.warn('transit routing failed; those sides will drive', err);
@@ -177,7 +184,7 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
         }
       }),
     );
-    return { rows, failed };
+    return { rows, failed, snapped };
   }
 
   /** Rows to reuse: every side's but `changed`. */
@@ -185,12 +192,12 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
 
   /**
    * timesFrom, but a transit side that failed or found no service at all
-   * (Shabbat, night) switches to driving and is timed again. Returns the rows
-   * and the sides that switched. `failedOnly`: `dests` are a few places, which a bus
-   * may just not reach, so only a failed request counts.
+   * (Shabbat, night) switches to driving and is timed again. Returns the rows,
+   * the sides that switched and timesFrom's `snapped`. `failedOnly`: `dests` are a
+   * few places, which a bus may just not reach, so only a failed request counts.
    */
   async function timesTo(dests, { failedOnly = false } = {}) {
-    const { rows, failed } = await timesFrom(dests);
+    const { rows, failed, snapped } = await timesFrom(dests);
     const changed = [];
     rows.forEach((row, i) => {
       if (modes[i] !== 'transit') return;
@@ -200,8 +207,9 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
       modes[i] = 'car';
       changed.push(i);
     });
-    if (!changed.length) return { rows, changed };
-    return { rows: (await timesFrom(dests, reuseExcept(rows, changed))).rows, changed };
+    if (!changed.length) return { rows, changed, snapped };
+    const again = await timesFrom(dests, reuseExcept(rows, changed));
+    return { rows: again.rows, changed, snapped: snapped || again.snapped };
   }
 
   onProgress('balance');
@@ -209,18 +217,34 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
   const ring = Math.max(MIN_RING_M, circle.radius * FIRST_RING);
   const samples = [];
   const sampleRows = points.map(() => []);
+  /**
+   * Add timed points to the samples. One timed from a road far off (e.g. a point at
+   * sea) is that road, for the tighter ring, the middle and the place search alike;
+   * and when that road is beyond the Green Line, it's no place to meet.
+   */
+  function addSamples(dests, rows, snapped) {
+    dests.forEach((p, j) => {
+      const road = snapped?.[j];
+      const at = road?.distance > SNAP_MOVE_M ? { lat: road.lat, lng: road.lng } : p;
+      if (!allowed(at)) return;
+      samples.push(at);
+      rows.forEach((row, i) => sampleRows[i].push(row[j]));
+    });
+  }
   /** Time the allowed ones of `candidates` and add them to the samples. */
   async function sample(candidates) {
     const fresh = candidates.filter(allowed);
     if (!fresh.length) return;
-    const { rows, changed } = await timesTo(fresh);
-    // A side that switched to driving: its earlier samples were by transit.
+    const { rows, changed, snapped } = await timesTo(fresh);
+    // A side that switched to driving: its earlier samples were by transit. Driving
+    // may also be the first to say how far those are from a road.
     if (changed.length && samples.length) {
-      const redo = await timesFrom(samples, reuseExcept(sampleRows, changed));
-      for (const i of changed) sampleRows[i] = redo.rows[i];
+      const earlier = samples.splice(0);
+      const byTransit = sampleRows.map((row) => row.splice(0));
+      const redo = await timesFrom(earlier, reuseExcept(byTransit, changed));
+      addSamples(earlier, redo.rows, redo.snapped);
     }
-    samples.push(...fresh);
-    rows.forEach((row, i) => sampleRows[i].push(...row));
+    addSamples(fresh, rows, snapped);
   }
 
   await sample([circle.center, ...ringAround(circle.center, ring)]);

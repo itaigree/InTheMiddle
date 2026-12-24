@@ -451,6 +451,14 @@ async function osrmTable(origins, destinations) {
         result[i][start + j] = Number.isFinite(sec) ? sec : null;
       });
     });
+    // Where each destination met the road: OSRM snaps a point to the nearest road
+    // however far it is (a point at sea gets the shore's times), so say where.
+    (data.destinations || []).forEach((w, j) => {
+      if (Array.isArray(w?.location) && Number.isFinite(w.distance)) {
+        result.snapped ??= new Array(destinations.length).fill(null);
+        result.snapped[start + j] = { lat: w.location[1], lng: w.location[0], distance: w.distance };
+      }
+    });
   }
   return result;
 }

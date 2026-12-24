@@ -338,6 +338,85 @@ test('nowhere everyone can reach: the plain centre, marked unreliable', async ()
   assert.deepEqual(result.places, []);
 });
 
+
+/**
+ * West of the shore is sea; the shore bulges ~4 km east halfway, as Israel's does
+ * between Haifa and Ashkelon.
+ */
+const shoreLng = (lat) => CENTRE.lng + 0.04 * Math.max(0, 1 - ((lat - CENTRE.lat) / 0.36) ** 2);
+const toShore = (d) => (d.lng < shoreLng(d.lat) ? { lat: d.lat, lng: shoreLng(d.lat) } : d);
+/** Two people up and down the shore and one just inland: the circle's centre is out at sea. */
+const SHORE = [offsetMeters(CENTRE, 0, 40000), offsetMeters(CENTRE, 0, -40000), offsetMeters(CENTRE, 6000, 0)].map((p, i) => ({ label: `נקודה ${i + 1}`, ...p }));
+
+/** `base`, whose roads stop at the shore: like OSRM, it times a drive to a point at sea from the nearest road, and says where that was. */
+const byTheSea = (base) => ({
+  ...base,
+  async travelTimes(origins, destinations, mode) {
+    if (mode === 'transit') return base.travelTimes(origins, destinations, mode);
+    const met = destinations.map(toShore);
+    const m = await base.travelTimes(origins, met, mode);
+    m.snapped = destinations.map((d, j) => ({ ...met[j], distance: haversine(d, met[j]) }));
+    return m;
+  },
+});
+
+test('a point the provider timed from a road far off (e.g. at sea) moves to that road', async () => {
+  const base = fakeProvider();
+  const provider = byTheSea(base);
+  const centre = enclosingCircle(SHORE).center;
+  assert.ok(centre.lng < shoreLng(centre.lat) - 0.01);
+  const result = await findGroupMiddle({ ...baseQuery, points: SHORE }, provider);
+  assert.ok(result.midpoint.lng >= shoreLng(result.midpoint.lat) - 1e-9, `middle ${haversine(result.midpoint, toShore(result.midpoint)).toFixed(0)} m out at sea`);
+  assert.ok(result.places.length > 0);
+  // The places were looked for around the road point too.
+  assert.deepEqual(base.calls.searchPlaces[0].center, result.midpoint);
+});
+
+test('a point the provider timed from a road nearby stays where it was', async () => {
+  // Every point lands on a road a little way off: the ordinary case on land.
+  const base = fakeProvider();
+  const provider = {
+    ...base,
+    async travelTimes(origins, destinations, mode) {
+      const m = await base.travelTimes(origins, destinations, mode);
+      m.snapped = destinations.map((d) => ({ ...offsetMeters(d, 300, 0), distance: 300 }));
+      return m;
+    },
+  };
+  const result = await findGroupMiddle(baseQuery, provider);
+  assert.ok(haversine(result.midpoint, CENTRE) < 100, `${haversine(result.midpoint, CENTRE)} m off`);
+});
+
+test('everyone by transit, which gives out after the first ring: its points at sea move to the road too', async () => {
+  // Transit doesn't say how far a point is from a road; the drive that replaces it does.
+  const provider = byTheSea(fakeProvider({ transitThrows: 2 }));
+  const result = await findGroupMiddle({ ...baseQuery, points: SHORE, modes: ['transit', 'transit', 'transit'] }, provider);
+  assert.deepEqual(result.modes, ['car', 'car', 'car']);
+  assert.ok(result.midpoint.lng >= shoreLng(result.midpoint.lat) - 1e-9, `middle ${haversine(result.midpoint, toShore(result.midpoint)).toFixed(0)} m out at sea`);
+  assert.ok(result.balance.reliable);
+});
+
+test('Green Line filter: a point whose road is beyond the line is not a middle', async () => {
+  // The centre is inside the line, but the nearest road to it is 3 km east, beyond it.
+  const road = offsetMeters(CENTRE, 3000, 0);
+  const areas = squareAround(road, 1000);
+  const base = fakeProvider();
+  const provider = {
+    ...base,
+    async travelTimes(origins, destinations, mode) {
+      const met = destinations.map((d) => (haversine(d, CENTRE) < 2000 ? road : d));
+      const m = await base.travelTimes(origins, met, mode);
+      m.snapped = destinations.map((d, j) => ({ ...met[j], distance: haversine(d, met[j]) }));
+      return m;
+    },
+  };
+  assert.ok(!beyondGreenLine(areas, CENTRE) && beyondGreenLine(areas, road));
+  const result = await findGroupMiddle({ ...baseQuery, avoidAreas: areas }, provider);
+  assert.ok(result.balance.reliable);
+  assert.ok(!beyondGreenLine(areas, result.midpoint));
+  assert.ok(haversine(result.midpoint, CENTRE) > 2000, 'the centre was timed from beyond the line');
+});
+
 test('Green Line filter: the middle stays out of the areas, with a notice', async () => {
   const areas = squareAround(CENTRE, 5000);
   const provider = fakeProvider();
