@@ -143,13 +143,25 @@ function fairnessText(place, labels) {
   return { level, text: `${formatDuration(place.diff)} יותר ${longer}` };
 }
 
+/** "מחיפה", or "מנקודה ג׳" for a starting point with no name. */
+const fromPoint = (labels, i) => (labels?.[i] ? `מ${labels[i]}` : `מנקודה ${SIDE_LETTERS[i]}׳`);
+
+/**
+ * Why there are no places. `cutOff`: a group's starting points with no road to the
+ * rest (core/group.js), when that's why: other kinds of places wouldn't help.
+ */
+function emptyText(cutOff, labels) {
+  if (!cutOff?.length) return 'לא מצאנו מקומות מתאימים, גם אחרי שהרחבנו את החיפוש סביב האמצע. אפשר לבחור עוד סוגי מקומות, או לכבות סינון אם הוא פעיל.';
+  const from = cutOff.map((i) => fromPoint(labels, i)).join(' ו');
+  return `לא מצאנו דרך ${from} לשאר נקודות היציאה, אז אין מקום שכולם יכולים להגיע אליו. כדאי לבדוק שזו הכתובת הנכונה.`;
+}
+
 /** For a group: the gap between the longest and the shortest trip, and whose is longest. */
 function groupFairnessText(place, labels = []) {
   const level = fairnessLevel(place.times);
   if (place.diff < 60) return { level, text: 'אותו זמן נסיעה לכולם' };
   const longest = place.times.indexOf(Math.max(...place.times));
-  const from = labels[longest] ? `מ${labels[longest]}` : `מנקודה ${SIDE_LETTERS[longest]}׳`;
-  return { level, text: `פער של ${formatDuration(place.diff)} בין הנסיעות · הכי ארוכה ${from}` };
+  return { level, text: `פער של ${formatDuration(place.diff)} בין הנסיעות · הכי ארוכה ${fromPoint(labels, longest)}` };
 }
 
 /**
@@ -212,12 +224,13 @@ function openText(place) {
  * group's `times`); `numbering` maps place id → the number shown on its map
  * marker; `photoIds` are the places allowed to show a photo (default: the
  * first MAX_PHOTOS). For a group, `modes` and `labels.all` list every
- * starting point's mode and name, in order.
+ * starting point's mode and name, in order, and `cutOff` lists those with no road
+ * to the rest, if that's why there are no places.
  */
-export function renderPlaces(list, template, places, { modeA, modeB, modes, labels, numbering, photoIds, showOpenState, onSelect, onShare }) {
+export function renderPlaces(list, template, places, { modeA, modeB, modes, labels, cutOff, numbering, photoIds, showOpenState, onSelect, onShare }) {
   list.replaceChildren();
   if (!places.length) {
-    list.append(el('li', 'empty-results', 'לא מצאנו מקומות מתאימים, גם אחרי שהרחבנו את החיפוש סביב האמצע. אפשר לבחור עוד סוגי מקומות, או לכבות סינון אם הוא פעיל.'));
+    list.append(el('li', 'empty-results', emptyText(cutOff, labels?.all)));
     return;
   }
   places.forEach((place, index) => {

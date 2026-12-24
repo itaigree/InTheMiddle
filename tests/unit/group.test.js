@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { findGroupMiddle, enclosingCircle, ringAround, fairestPoint, MAX_POINTS } from '../../site/js/core/group.js';
+import { findGroupMiddle, cutOffSides, enclosingCircle, ringAround, fairestPoint, MAX_POINTS } from '../../site/js/core/group.js';
 import { haversine, offsetMeters, metersFrom } from '../../site/js/core/geo.js';
 import { rerankPlaces } from '../../site/js/core/ranking.js';
 import { prepare, beyondGreenLine } from '../../site/js/core/green-line.js';
@@ -338,6 +338,52 @@ test('nowhere everyone can reach: the plain centre, marked unreliable', async ()
   assert.deepEqual(result.places, []);
 });
 
+
+test('someone cut off from everywhere the others reach: no place search is paid for', async () => {
+  // No place could have that side's time, so widening step by step would only spend quota.
+  const provider = fakeProvider({ unreachableFrom: TRIANGLE[1] });
+  const result = await findGroupMiddle(baseQuery, provider);
+  assert.deepEqual(result.places, []);
+  assert.equal(result.balance.reliable, false);
+  assert.equal(provider.calls.searchPlaces.length, 0);
+  assert.ok(provider.calls.travelTimes.every((c) => c.destinations === 7), JSON.stringify(provider.calls.travelTimes));
+  assert.ok(!result.notices.includes('widened'));
+  // And who it is, for the page to say.
+  assert.deepEqual(result.cutOff, [1]);
+});
+
+test('cutOffSides: who has no road to the rest', () => {
+  const no = null;
+  const car = ['car', 'car', 'car'];
+  // Reaches nothing the others do.
+  assert.deepEqual(cutOffSides([[600, 700], [no, no], [900, no]], car), [1]);
+  // Two in Israel, one in Cyprus: the one alone is cut off, wherever the points met a road.
+  assert.deepEqual(cutOffSides([[no, no], [no, no], [900, 600]], car), [2]);
+  assert.deepEqual(cutOffSides([[600, no], [700, no], [no, 900]], car), [2]);
+  assert.deepEqual(cutOffSides([[600, no, no], [no, no, 700], [900, no, 800], [no, 500, no]], [...car, 'car']), [3]);
+  // Nobody reaches anything (all of it in the desert): nothing says who.
+  assert.equal(cutOffSides([[no], [no], [no]], car), null);
+  // Different points by public transport: there may still be a road.
+  assert.equal(cutOffSides([[600, no], [no, 700], [650, no]], ['car', 'transit', 'car']), null);
+  assert.deepEqual(cutOffSides([[600, no], [no, 700], [no, no]], ['car', 'transit', 'car']), [2]);
+});
+
+test('no point everyone reaches, but by public transport: the places are still looked for', async () => {
+  // The bus stops at only one of the points, where the road from the third is closed.
+  const base = fakeProvider();
+  const provider = {
+    ...base,
+    async travelTimes(origins, destinations, mode) {
+      const rows = await base.travelTimes(origins, destinations, mode);
+      if (base.calls.searchPlaces.length) return rows;
+      return rows.map((row, k) => row.map((t, j) => ((mode === 'transit' ? j === 1 : j !== 1 || k === 0) ? t : null)));
+    },
+  };
+  const result = await findGroupMiddle({ ...baseQuery, modes: ['car', 'transit', 'car'] }, provider);
+  assert.equal(result.cutOff, null);
+  assert.equal(result.balance.reliable, false);
+  assert.ok(result.places.length > 0);
+});
 
 /**
  * West of the shore is sea; the shore bulges ~4 km east halfway, as Israel's does

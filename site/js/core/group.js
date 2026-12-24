@@ -108,6 +108,34 @@ export function fairestPoint(rows, count) {
 }
 
 /**
+ * Who has no way by road to the rest (e.g. an address abroad): the indices of those
+ * sides, or null when nobody is known to be cut off. `rows[side][point]` are travel
+ * times in seconds. Roads that lead two people to one point join them, so drivers who
+ * reach different points have no road between them; if that leaves several parts, the
+ * smallest is the one cut off. (Public transport that doesn't stop at a point says
+ * nothing about the roads.)
+ */
+export function cutOffSides(rows, modes) {
+  let parts = []; // {sides, points}: who shares a point, and all the points they reach
+  const nowhere = [];
+  rows.forEach((row, i) => {
+    if (modes[i] === 'transit') return;
+    const reached = row.flatMap((t, j) => (isTime(t) ? [j] : []));
+    if (!reached.length) {
+      nowhere.push(i);
+      return;
+    }
+    const joined = parts.filter((p) => reached.some((j) => p.points.has(j)));
+    parts = parts.filter((p) => !joined.includes(p));
+    parts.push({ sides: [...joined.flatMap((p) => p.sides), i], points: new Set([...joined.flatMap((p) => [...p.points]), ...reached]) });
+  });
+  const apart = parts.map((p) => p.sides);
+  if (nowhere.length) apart.push(nowhere);
+  if (apart.length < 2) return null;
+  return apart.reduce((least, sides) => (sides.length <= least.length ? sides : least));
+}
+
+/**
  * @param {object} query
  * @param {{label: string, lat: number, lng: number}[]} query.points  2..MAX_POINTS starting points
  * @param {('car'|'transit')[]} [query.modes]  one per point (default: car)
@@ -275,14 +303,17 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
   const maxCandidates = Math.min(MAX_CANDIDATES, provider.maxCandidates || MAX_CANDIDATES);
   const rankOptions = { preferOpen: !departure, priority: query.priority };
 
-  onProgress('places');
+  // Someone with no road to the rest: no place could have everyone's times, so don't
+  // spend (billed) requests on looking for one, wider and wider.
+  const cutOff = best < 0 ? cutOffSides(sampleRows, modes) : null;
+  if (!cutOff) onProgress('places');
   let ranked = [];
-  let radius;
+  let radius = radii[0];
   /** The places found around the middle, one list per step of the search radius. */
   const areas = [];
   // Usually one pass; one more when sides switch to driving after some places were
   // timed by transit. (The middle isn't moved for that: its samples had service.)
-  passes: for (;;) {
+  passes: while (!cutOff) {
     // As for two people: too few places (or none everyone can reach) around the
     // middle widens the search step by step; no place is timed twice.
     const found = [];
@@ -337,6 +368,7 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
     balance,
     priority: query.priority || 'balanced',
     places: ranked,
+    cutOff,
     notices,
   };
 }

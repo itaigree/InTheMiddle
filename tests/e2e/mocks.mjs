@@ -157,6 +157,8 @@ export async function mockOsm(
     route.fulfill(json(hit ? [{ lat: String(hit.lat), lon: String(hit.lng), name: hit.name, display_name: `${hit.name}, ישראל` }] : []));
   });
 
+  // No road joins Cyprus to the rest.
+  const abroad = (p) => p.lat > 34.3 && p.lng < 34.2;
   const osrm = (route) => {
     const url = new URL(route.request().url());
     const coords = url.pathname
@@ -169,6 +171,10 @@ export async function mockOsm(
       });
     if (url.pathname.includes('/route/')) {
       log.osrmRoute.push(url.pathname + url.search);
+      if (new Set(coords.map(abroad)).size > 1) {
+        route.fulfill(json({ code: 'NoRoute', message: 'Impossible route between points' }, 400));
+        return;
+      }
       // Straight lines through every point (the start, any via points, the end).
       const pts = coords.slice(1).flatMap((c, i) => line(coords[i], c).slice(i ? 1 : 0));
       const durations = pts.slice(1).map((p, i) => haversine(pts[i], p) / SPEED);
@@ -194,7 +200,9 @@ export async function mockOsm(
     route.fulfill(
       json({
         code: 'Ok',
-        durations: sources.map((s) => destinations.map((d) => haversine(coords[s], coords[d]) / SPEED)),
+        durations: sources.map((s) => destinations.map((d) => (abroad(coords[s]) === abroad(coords[d]) ? haversine(coords[s], coords[d]) / SPEED : null))),
+        // Every point is on a road.
+        destinations: destinations.map((d) => ({ location: [coords[d].lng, coords[d].lat], distance: 0, name: '' })),
       }),
     );
   };

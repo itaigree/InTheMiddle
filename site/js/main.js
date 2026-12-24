@@ -1202,6 +1202,7 @@ function renderList() {
     modeB: lastResult.modeB,
     modes: lastResult.modes,
     labels: tripLabels(),
+    cutOff: lastResult.cutOff,
     numbering,
     photoIds,
     showOpenState: !lastResult.departure,
@@ -1578,6 +1579,8 @@ function snapshotLink(id, { place = null, own = false } = {}) {
  */
 function snapshotFor(result, query) {
   if (!shareStore || !result || !query || result.providerId !== 'osm') return null;
+  // No road between them, so no places: a link that searches says why.
+  if (result.cutOff) return null;
   result.snapshots ??= {};
   const key = result.priority;
   if (result.snapshots[key]) return result.snapshots[key];

@@ -2794,6 +2794,18 @@ test('more starting points: sharing the search works without Array.prototype.at 
   await context.close();
 });
 
+test('more starting points: someone with no road to the others is named, and no places are looked for', async () => {
+  const query = '?a=%D7%97%D7%99%D7%A4%D7%94&all=32.79400,34.98960&b=%D7%AA%D7%9C+%D7%90%D7%91%D7%99%D7%91&bll=32.08530,34.78180&p3=%D7%9C%D7%A8%D7%A0%D7%A7%D7%94&p3ll=34.92000,33.62000&c=cafe,park';
+  const { page, context, osmLog, errors } = await openApp({ viewport: { width: 390, height: 844 }, query });
+  const empty = page.locator('#place-list .empty-results');
+  await empty.waitFor({ timeout: 20000 });
+  assert.match(await empty.textContent(), /לא מצאנו דרך מלרנקה לשאר נקודות היציאה/);
+  assert.equal(osmLog.overpass.length, 0);
+  await shot(page, 'group-no-road-phone');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test('more starting points: the results show everyone\'s time, everyone on the map, and +1 in the header', async () => {
   const { page, context, errors } = await openApp({ viewport: { width: 390, height: 844 }, query: GROUP_LINK });
   const cards = page.locator('#place-list .place-card');
