@@ -398,3 +398,62 @@ test('without the filter, or from beyond the line, the usual route is used', asy
   assert.equal(fromAriel.bypass, null);
   assert.equal(provider.calls.routes.length, 0);
 });
+
+/** Places nearer than `metres` to the middle can't be reached by transit; `farCount` more lie `far` metres out. */
+function transitGap(provider, { near = 3000, far = 9000, farCount = 6 } = {}) {
+  const { searchPlaces, travelTimes } = provider;
+  let middle = null;
+  provider.searchPlaces = async (center, radius, categories, options) => {
+    middle = center;
+    const places = await searchPlaces(center, radius, categories, options);
+    if (radius < far) return places;
+    const more = Array.from({ length: farCount }, (_, i) => ({ id: `far-${i}`, name: `far ${i}`, category: 'cafe', lat: center.lat + (far * 0.9) / 111_195, lng: center.lng + i * 0.001, source: 'fake' }));
+    return [...places, ...more];
+  };
+  provider.travelTimes = async (origins, destinations, mode, opts) => {
+    const rows = await travelTimes(origins, destinations, mode, opts);
+    // (No middle yet: these are the points along the route, which transit does reach.)
+    if (mode !== 'transit' || !middle) return rows;
+    return rows.map((row) => row.map((t, j) => (haversine(middle, destinations[j]) < near ? null : t)));
+  };
+  return provider;
+}
+
+test('places near the middle that transit does not reach: the search widens, still by transit', async () => {
+  const provider = transitGap(fakeProvider());
+  const result = await findMiddle({ ...baseQuery, modeB: 'transit' }, provider);
+  assert.equal(result.modeB, 'transit');
+  assert.ok(!result.notices.includes('transit-no-service'));
+  assert.ok(result.notices.includes('widened'));
+  assert.ok(result.places.length >= 6);
+  assert.ok(result.places.every((p) => p.id.startsWith('far-')), result.places.map((p) => p.id).join());
+});
+
+test('no place, near or far, that transit reaches: driving, to the places nearest the middle', async () => {
+  const provider = transitGap(fakeProvider(), { near: 100_000 });
+  const result = await findMiddle({ ...baseQuery, modeB: 'transit' }, provider);
+  assert.equal(result.modeB, 'car');
+  assert.deepEqual(result.notices, ['transit-no-service']);
+  assert.equal(result.radius, searchRadii(haversine(HAIFA, TLV) * 1.2)[0]);
+  assert.equal(result.places.length, 10);
+  assert.ok(result.places.every((p) => !p.id.startsWith('far-')));
+  // The middle stayed (transit is as fast as driving here), so nothing was searched for twice.
+  const radii = provider.calls.searchPlaces.map((c) => c.radius);
+  assert.equal(new Set(radii).size, radii.length);
+});
+
+test('a slow transit side that no place can be reached by: the middle moves back for driving', async () => {
+  const provider = transitGap(fakeProvider({ transitSpeed: 5 }), { near: 100_000 });
+  const result = await findMiddle({ ...baseQuery, modeB: 'transit' }, provider);
+  assert.equal(result.modeB, 'car');
+  assert.ok(Math.abs(result.balance.fraction - 0.5) < 0.02, `fraction ${result.balance.fraction}`);
+  assert.ok(haversine(result.midpoint, { lat: (HAIFA.lat + TLV.lat) / 2, lng: (HAIFA.lng + TLV.lng) / 2 }) < 1500);
+  assert.ok(result.places.length > 0);
+});
+
+test('places that came only in part: a notice says so', async () => {
+  const provider = fakeProvider();
+  const { searchPlaces } = provider;
+  provider.searchPlaces = async (...args) => Object.assign(await searchPlaces(...args), { partial: true });
+  assert.deepEqual((await findMiddle(baseQuery, provider)).notices, ['places-partial']);
+});

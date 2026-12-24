@@ -72,15 +72,18 @@ function dotIcon(L, className, size) {
 
 /**
  * How far (px) to put a zoomed-in place below the middle of the map, so its
- * name bubble doesn't run under the overview on a short map.
+ * name bubble doesn't run under the overview on a short map. When that isn't
+ * room enough, also how far to its left: the middle of what the overview leaves.
  */
-function overviewClearance(overview, mapHeight) {
-  if (!overview) return 0;
+function overviewClearance(overview, { width, height }) {
+  if (!overview) return { down: 0, left: 0 };
   const wasHidden = overview.hidden;
   overview.hidden = false; // measured in the same task, so never painted
   const bottom = overview.offsetTop + overview.offsetHeight;
+  const room = width - overview.offsetLeft;
   overview.hidden = wasHidden;
-  return Math.min(Math.max(0, bottom + BUBBLE_ROOM - mapHeight / 2), mapHeight / 4);
+  const down = Math.max(0, bottom + BUBBLE_ROOM - height / 2);
+  return down > height / 4 ? { down: height / 4, left: room / 2 } : { down, left: 0 };
 }
 
 function reducedMotion() {
@@ -350,8 +353,9 @@ export async function createLeafletMap(container, { overview } = {}) {
       popup.options.autoPan = true;
       if (!focus) return updateOverview();
       const zoom = Math.max(map.getZoom(), PLACE_ZOOM);
-      const shift = overviewClearance(overview, map.getSize().y);
-      const center = map.unproject(map.project(entry.marker.getLatLng(), zoom).subtract([0, shift]), zoom);
+      const size = map.getSize();
+      const { down, left } = overviewClearance(overview, { width: size.x, height: size.y });
+      const center = map.unproject(map.project(entry.marker.getLatLng(), zoom).add([left, -down]), zoom);
       if (reducedMotion()) map.setView(center, zoom, { animate: false });
       else map.flyTo(center, zoom, { duration: 0.8 });
     },

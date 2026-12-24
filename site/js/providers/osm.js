@@ -681,6 +681,7 @@ function capPerCategory(places, keep, max = PLACES_PER_CATEGORY) {
   });
 }
 
+/** {places, complete}: complete is false when some of the requests for them failed. */
 async function overpassPlaces(center, radius, categoryIds) {
   // Round the center (~100 m) so repeating a search reuses the cached answer:
   // Overpass asks apps to keep their load on the public servers small.
@@ -688,8 +689,9 @@ async function overpassPlaces(center, radius, categoryIds) {
   const query = buildOverpassQuery(rounded, radius, categoryIds);
   const cacheKey = cacheKeyOf(query);
   const cached = cacheGet(cacheKey);
-  if (cached) return cached;
+  if (cached) return { places: cached, complete: true };
   let places;
+  let complete = true;
   let ttl = OVERPASS_CACHE_TTL_MS;
   const resting = Date.now() - overpassFailedAt < OVERPASS_BACKOFF_MS;
   try {
@@ -709,7 +711,6 @@ async function overpassPlaces(center, radius, categoryIds) {
       console.warn('Overpass failed, asking Photon for the nearest places', err);
     }
     try {
-      let complete;
       ({ places, complete } = await photonPlaces(rounded, radius, categoryIds));
       // A category whose request failed isn't cached as "nothing there".
       ttl = complete ? PHOTON_CACHE_TTL_MS : 0;
@@ -721,7 +722,7 @@ async function overpassPlaces(center, radius, categoryIds) {
   }
   // Only the few places kept are cached: raw answers can be large.
   if (ttl) cacheSet(cacheKey, places, ttl);
-  return places;
+  return { places, complete };
 }
 
 const OSM_TYPES = { N: 'node', W: 'way', R: 'relation' };
@@ -838,9 +839,11 @@ export function createOsmProvider() {
     // The caller's filter runs before each category is cut to PLACES_PER_CATEGORY,
     // so places it drops don't take the room of ones it keeps.
     async searchPlaces(center, radius, categoryIds, { keep = () => true } = {}) {
-      const places = await overpassPlaces(center, radius, categoryIds);
+      const { places, complete } = await overpassPlaces(center, radius, categoryIds);
       const now = new Date(Date.now());
-      return capPerCategory(places.map((p) => withOpenNow(p, now)), keep);
+      const kept = capPerCategory(places.map((p) => withOpenNow(p, now)), keep);
+      if (!complete) kept.partial = true;
+      return kept;
     },
 
     async createMap(container, options) {

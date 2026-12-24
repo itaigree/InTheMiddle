@@ -342,3 +342,36 @@ test('takes 2 to MAX_POINTS starting points', async () => {
   const five = await findGroupMiddle({ ...baseQuery, points: many.slice(0, MAX_POINTS) }, provider);
   assert.ok(five.places.every((p) => p.times.length === MAX_POINTS));
 });
+
+test('places near the middle that one side\'s transit does not reach: the search widens, still by transit', async () => {
+  for (const near of [3000, 1_000_000]) {
+    const provider = fakeProvider();
+    const { searchPlaces, travelTimes } = provider;
+    let middle = null;
+    provider.searchPlaces = async (center, radius, categories, options) => {
+      middle = center;
+      const places = await searchPlaces(center, radius, categories, options);
+      if (radius < 9000) return places;
+      return [...places, ...Array.from({ length: 6 }, (_, i) => ({ id: `far-${i}`, name: `far ${i}`, category: 'cafe', ...offsetMeters(center, 100 * i, 8000), source: 'fake' }))];
+    };
+    provider.travelTimes = async (origins, destinations, mode, opts) => {
+      const rows = await travelTimes(origins, destinations, mode, opts);
+      if (mode !== 'transit' || !middle) return rows;
+      return rows.map((row) => row.map((t, j) => (haversine(middle, destinations[j]) < near ? null : t)));
+    };
+    const result = await findGroupMiddle({ ...baseQuery, modes: ['car', 'transit', 'car'] }, provider);
+    assert.ok(result.places.length >= 6);
+    if (near === 3000) {
+      assert.deepEqual(result.modes, ['car', 'transit', 'car']);
+      assert.deepEqual(result.notices, ['widened']);
+      assert.ok(result.places.every((p) => p.id.startsWith('far-')));
+    } else {
+      // Nothing near or far by transit: driving, to the places nearest the middle.
+      assert.deepEqual(result.modes, ['car', 'car', 'car']);
+      assert.deepEqual(result.notices, ['transit-no-service']);
+      assert.ok(result.places.every((p) => !p.id.startsWith('far-')));
+      const radii = provider.calls.searchPlaces.map((c) => c.radius);
+      assert.equal(new Set(radii).size, radii.length);
+    }
+  }
+});

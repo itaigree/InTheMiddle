@@ -93,6 +93,7 @@ export function parseOsmHours(text) {
   const rules = value
     .split(';')
     .flatMap((r) => r.split(/,\s+(?=(?:Su|Mo|Tu|We|Th|Fr|Sa|PH)\b)/).map((rule, i) => ({ rule, additional: i > 0 })));
+  let daysNamed = false; // whether an earlier rule was for certain days
   for (let { rule, additional } of rules) {
     rule = rule.trim().replace(/,PH\b|\bPH,/g, '');
     if (!rule) continue;
@@ -111,13 +112,17 @@ export function parseOsmHours(text) {
     }
     if (!days) return null;
     if (/^(off|closed)$/i.test(times)) {
-      for (const d of days) if (!additional || !perDay.has(d)) perDay.set(d, []);
+      // Also after a comma: "Mo-Su 10:00-22:00, Sa off" is closed on Saturday.
+      for (const d of days) perDay.set(d, []);
       continue;
     }
     if (times === '24:00' || times === '00:00-24:00') times = '00:00-24:00';
     const ranges = parseTimes(times.replace(/\s+/g, ''));
     if (!ranges) return null;
-    // A later rule replaces earlier ones for its days; an additional one adds to them.
+    // A later rule replaces earlier ones for its days; an additional one adds to them, and
+    // so do hours alone after a rule for certain days ("Su-Th 09:00-13:00; 16:00-19:00").
+    if (m[1]) daysNamed = true;
+    else if (daysNamed) additional = true;
     for (const d of days) perDay.set(d, additional && perDay.has(d) ? [...perDay.get(d), ...ranges] : ranges);
   }
   if (!perDay.size) return null;

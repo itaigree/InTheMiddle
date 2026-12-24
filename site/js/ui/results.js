@@ -1,6 +1,7 @@
 // Rendering of the results: summary line, category filters and place cards.
 
 import { categoryById } from '../core/categories.js';
+import { haversine } from '../core/geo.js';
 import { formatDuration, formatCount, formatRating } from '../core/format.js';
 import { fairnessLevel } from '../core/ranking.js';
 import { wazeUrl, googleMapsUrl } from './links.js';
@@ -39,7 +40,7 @@ function el(tag, className, text) {
 
 /**
  * The town the midpoint is in, guessed from the places' addresses ("רחוב 5, חדרה"):
- * the most common last part among the best places, if it appears at least twice.
+ * the most common last part among the first `sample` places, if it appears at least twice.
  */
 export function guessAreaName(places, sample = 10) {
   const counts = new Map();
@@ -73,7 +74,9 @@ export function renderSummary(container, result) {
   container.replaceChildren();
   // Only claim an equal time when it was measured on both sides, not guessed.
   const time = result.balance?.reliable ? result.balance.time : null;
-  const area = guessAreaName(result.places);
+  // By the places nearest the middle, whatever the list is sorted by.
+  const fromMiddle = (p) => haversine(result.midpoint, p);
+  const area = guessAreaName([...result.places].sort((x, y) => fromMiddle(x) - fromMiddle(y)));
   if (result.group) {
     // A group's middle is where the longest trip is shortest: say how long that is.
     if (area) container.append('נקודת האמצע נמצאת באזור ', el('strong', null, area), '. ');

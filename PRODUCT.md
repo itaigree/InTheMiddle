@@ -48,8 +48,8 @@ agree.
   time is equal, then widens the search around it (up to a quarter of the route, 5–30 km) until
   places turn up. Results are ranked by average travel time, the gap between the sides, and
   rating.
-- **Two data modes.** Google Maps mode (ratings, photos, opening hours, traffic-aware times,
-  public transport) is limited by the free quota to about 8 searches a day. After that, the app
+- **Two data modes.** Google Maps mode (ratings, photos, opening hours, public
+  transport) is limited by the free quota to about 8 searches a day. After that, the app
   switches automatically to OpenStreetMap: no photos, no ratings, few opening hours, and a
   Leaflet map. Every surface has to be complete in OpenStreetMap mode, because that is what most
   visitors get most of the day.

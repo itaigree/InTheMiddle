@@ -169,6 +169,9 @@ function isAppPage(url) {
   return path === scope || path === `${scope}index.html`;
 }
 
+/** The server is busy or down (not e.g. a file that isn't there): as good as no answer. */
+const isServerTrouble = (response) => response.status === 429 || response.status >= 500;
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -190,7 +193,8 @@ self.addEventListener('fetch', (event) => {
         try {
           // Revalidate like the page itself, so a fresh page never gets files from
           // the previous deploy out of the HTTP cache (GitHub Pages: max-age=600).
-          return await fetch(request, { cache: 'no-cache' });
+          const response = await fetch(request, { cache: 'no-cache' });
+          return (isServerTrouble(response) && (await fromCache())) || response;
         } catch (err) {
           // Offline: the cached copy is the best we have.
           const cached = await fromCache();
@@ -208,7 +212,7 @@ self.addEventListener('fetch', (event) => {
       } catch {
         response = null;
       }
-      if (response) return response;
+      if (response && !isServerTrouble(response)) return response;
       const cached = await fromCache();
       if (!cached) return network;
       // Before answering: from then on, a newer deploy's worker keeps this cache.

@@ -181,7 +181,8 @@ const isTriState = (x) => x === true || x === false || x === null || x === undef
 export function parseSnapshot(value) {
   const s = value;
   if (!s || typeof s !== 'object' || s.v !== SNAPSHOT_VERSION) return null;
-  if (!Number.isFinite(s.at) || s.at <= 0) return null;
+  // A real moment (one past what a Date can hold would break the page that shows it).
+  if (!Number.isFinite(s.at) || s.at <= 0 || s.at >= Date.UTC(2100, 0, 1)) return null;
   if (!Array.isArray(s.points) || s.points.length < 2 || s.points.length > 5) return null;
   if (!s.points.every((p) => isLatLng(p) && isText(p.label, 200) && MODES.includes(p.mode))) return null;
   if (!s.points.every((p) => p.usedMode === undefined || MODES.includes(p.usedMode))) return null;

@@ -79,15 +79,18 @@ function dotContent(className, size) {
 
 /**
  * How far (px) to put a zoomed-in place below the middle of the map, so its
- * name bubble doesn't run under the overview on a short map.
+ * name bubble doesn't run under the overview on a short map. When that isn't
+ * room enough, also how far to its left: the middle of what the overview leaves.
  */
-function overviewClearance(overview, mapHeight) {
-  if (!overview) return 0;
+function overviewClearance(overview, { width, height }) {
+  if (!overview) return { down: 0, left: 0 };
   const wasHidden = overview.hidden;
   overview.hidden = false; // measured in the same task, so never painted
   const bottom = overview.offsetTop + overview.offsetHeight;
+  const room = width - overview.offsetLeft;
   overview.hidden = wasHidden;
-  return Math.min(Math.max(0, bottom + BUBBLE_ROOM - mapHeight / 2), mapHeight / 4);
+  const down = Math.max(0, bottom + BUBBLE_ROOM - height / 2);
+  return down > height / 4 ? { down: height / 4, left: room / 2 } : { down, left: 0 };
 }
 
 const hasError = (el) => !!el.querySelector('.gm-err-container, .gm-err-content');
@@ -391,9 +394,9 @@ export async function createGoogleMapView(container, { mapId, onError, isCancell
         let center = entry.position;
         const projection = map.getProjection?.();
         if (projection) {
-          const shift = overviewClearance(overview, container.clientHeight) / 2 ** zoom;
+          const { down, left } = overviewClearance(overview, { width: container.clientWidth, height: container.clientHeight });
           const p = projection.fromLatLngToPoint(center);
-          center = projection.fromPointToLatLng(new Point(p.x, p.y - shift));
+          center = projection.fromPointToLatLng(new Point(p.x + left / 2 ** zoom, p.y - down / 2 ** zoom));
         }
         map.moveCamera({ center, zoom });
       }

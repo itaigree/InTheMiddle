@@ -64,7 +64,11 @@ export function israelTimeToDate(value) {
   // Take off Israel's offset at a first guess, then at the result: the second
   // pass settles it when a clock change falls in between.
   let t = wall;
-  for (let i = 0; i < 2; i++) t = wall - (Date.parse(`${toIsraelTime(new Date(t))}Z`) - t);
+  for (let i = 0; i < 2; i++) {
+    t = wall - (Date.parse(`${toIsraelTime(new Date(t))}Z`) - t);
+    // Years this can't be worked out for (below 1000, or past 9999).
+    if (Number.isNaN(t)) break;
+  }
   return new Date(t);
 }
 
@@ -158,7 +162,7 @@ export function decodeState(search, { knownCategories = null } = {}) {
     if (filtered.length) result.categories = filtered;
   }
   const t = params.get('t');
-  if (t && DEPARTURE_RE.test(t) && !Number.isNaN(new Date(t).getTime())) result.departure = t;
+  if (t && DEPARTURE_RE.test(t) && t >= '2000' && t < '2100' && !Number.isNaN(new Date(t).getTime())) result.departure = t;
   result.greenLine = params.get('g') === '1';
   result.shabbat = params.get('s') === '1';
   // 'short' was the first name of 'gap'.

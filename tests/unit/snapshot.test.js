@@ -239,3 +239,9 @@ test('a snapshot\'s id comes from its random key: 12 URL-safe characters, the sa
   // SHA-256, base64url, the first 12 characters.
   assert.equal(await snapshotIdOf('AAAAAAAAAAAAAAAAAAAAAA'), 'ilvbTMFRZBJs');
 });
+
+test('a snapshot from a moment no date can hold is refused', () => {
+  const snap = makeSnapshot({ at: Date.parse('2026-11-23T12:30:00Z'), points, result: pairResult(), query });
+  assert.ok(parseSnapshot(snap));
+  for (const at of [9e15, Date.UTC(2100, 0, 1), 0, -5]) assert.equal(parseSnapshot({ ...snap, at }), null, String(at));
+});

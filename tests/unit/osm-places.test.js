@@ -94,6 +94,9 @@ test('Photon: one failed group keeps the others, and the partial answer is not k
     const places = await osm.searchPlaces(at, 3000, ['cafe', 'park', 'nature']);
     const kinds = new Set(places.map((p) => p.category));
     assert.ok(kinds.has('cafe') && kinds.has('nature') && !kinds.has('park'));
+    // The search is told that whole kinds may be missing.
+    assert.equal(places.partial, true);
+    assert.equal((await osm.searchPlaces(at, 3000, ['cafe'])).partial, undefined);
     // Both nature groups were asked for, and their places alternate.
     const nature = places.filter((p) => p.category === 'nature').map((p) => p.name);
     assert.deepEqual(nature.map((n) => n.split(' ')[0]), ['viewpoint', 'nature_reserve', 'viewpoint', 'nature_reserve']);
