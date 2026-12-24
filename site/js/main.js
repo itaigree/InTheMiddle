@@ -43,8 +43,11 @@ const PROGRESS_TEXT = {
 };
 /** …where a search for three or more starting points says something else. */
 const GROUP_PROGRESS_TEXT = {
-  balance: 'מחפשים את האזור שבו זמני הנסיעה הכי הוגנים לכולם…',
+  balance: 'מחפשים את הנקודה ההוגנת ביותר לכולם…',
 };
+
+/** A group's middle is on the road between two of them (core/group.js), so say which. */
+const fastRoad = (result) => (result.group ? 'הדרך המהירה בין שתי הנקודות הכי רחוקות' : 'הדרך המהירה');
 
 const NOTICE_TEXT = {
   'transit-unsupported':
@@ -53,9 +56,9 @@ const NOTICE_TEXT = {
     'לא מצאנו תחבורה ציבורית בזמן היציאה שנבחר (אולי שבת, חג או שעת לילה), ולכן חישבנו את הצד הזה לפי נסיעה ברכב.',
   'transit-error': 'לא הצלחנו לחשב כרגע זמני תחבורה ציבורית, ולכן חישבנו את הצד הזה לפי נסיעה ברכב.',
   'departure-past': 'זמן היציאה שנבחר כבר עבר, אז חיפשנו לפי יציאה עכשיו.',
-  bypass: 'הדרך המהירה עוברת ביהודה ושומרון, אז חישבנו את האמצע לפי הדרך המהירה ביותר שעוקפת אותם.',
-  'bypass-failed':
-    'לא מצאנו דרך שעוקפת את יהודה ושומרון, אז חישבנו את האמצע לפי הדרך המהירה, שעוברת שם. מקומות שמעבר לקו הירוק לא מוצגים.',
+  bypass: (result) => `${fastRoad(result)} עוברת ביהודה ושומרון, אז חישבנו את האמצע לפי הדרך המהירה ביותר שעוקפת אותם.`,
+  'bypass-failed': (result) =>
+    `לא מצאנו דרך שעוקפת את יהודה ושומרון, אז חישבנו את האמצע לפי ${fastRoad(result)}, שעוברת שם. מקומות שמעבר לקו הירוק לא מוצגים.`,
   widened: (result) =>
     `באזור האמצע עצמו היו מעט מקומות, אז הרחבנו את החיפוש עד ${formatDistance(result.radius)} מנקודת האמצע.`,
   'green-line': 'נקודת האמצע קרובה לקו הירוק, ואחרי סינון המקומות שמעבר לו נשארו מעט מקומות.',
@@ -97,8 +100,8 @@ const PRIORITY_HINT = {
 };
 /** …with three or more starting points. */
 const GROUP_PRIORITY_HINT = {
-  equal: 'זמן נסיעה כמעט שווה לכולם, גם אם כולם נוסעים יותר.',
-  balanced: 'זמן דומה לכולם, בלי להאריך את הדרך.',
+  equal: 'זמן נסיעה כמעט שווה לשניים שהכי רחוקים זה מזה, גם אם כולם נוסעים יותר.',
+  balanced: 'זמן דומה לשניים שהכי רחוקים זה מזה, בלי להאריך את הדרך.',
   gap: 'מותר פער גדול יותר בין זמני הנסיעה, בשביל מקום קרוב יותר.',
 };
 const priorityHint = (priority) => (extraKeys.length ? GROUP_PRIORITY_HINT : PRIORITY_HINT)[priority];
@@ -940,7 +943,7 @@ async function runSearch({ request = null, redo = false, background = false, pic
           return true;
         };
       }
-      // Two starting points meet along the road between them; more, in the area they surround.
+      // Two starting points meet along the road between them; more, by core/group.js's rule.
       const res = query.extra.length
         ? await findGroupMiddle(groupQuery(query), provider, { onProgress: progress })
         : await findMiddle(query, provider, { onProgress: progress });
@@ -1202,6 +1205,7 @@ function renderList() {
     modeB: lastResult.modeB,
     modes: lastResult.modes,
     labels: tripLabels(),
+    cutOff: lastResult.cutOff,
     numbering,
     photoIds,
     showOpenState: !lastResult.departure,
@@ -1578,6 +1582,8 @@ function snapshotLink(id, { place = null, own = false } = {}) {
  */
 function snapshotFor(result, query) {
   if (!shareStore || !result || !query || result.providerId !== 'osm') return null;
+  // No road between them, so no places: a link that searches says why.
+  if (result.cutOff) return null;
   result.snapshots ??= {};
   const key = result.priority;
   if (result.snapshots[key]) return result.snapshots[key];

@@ -42,6 +42,9 @@ await provider.travelTimes(origins, destinations, mode, { departure })
 //   origins/destinations: [{lat, lng}], mode: 'car' | 'transit'
 //   -> number|null [origins.length][destinations.length]
 //   Chunk internally to respect the service's per-request limits.
+//   Optional: the matrix's `snapped` property, for each destination where the
+//   service met the road ({lat, lng, distance: meters away}) or null. OSM sets it
+//   (OSRM snaps however far the road is); the group search moves a point at sea to it.
 
 // Meeting places around a point, for the category ids in core/categories.js.
 await provider.searchPlaces(center, radiusMeters, categoryIds, { keep })   // keep (optional): the user's filter, to apply before any cut per category
@@ -84,6 +87,7 @@ provider.expectMap?.()
 ```js
 view.kind                                  // 'google' | 'leaflet'
 view.showSearch({ a, b, route, midpoint, radius })  // route: [{lat,lng}] | null
+                                           // group: also points, and cutOff when there's no middle
 view.showPlaces(places, { numbering, onSelect })    // numbering: Map(placeId -> n)
 view.highlight(placeId, { focus })   // focus: zoom in on the place
 view.showAll()                       // zoom out to the whole search

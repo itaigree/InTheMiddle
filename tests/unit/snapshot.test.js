@@ -128,7 +128,7 @@ test('a group snapshot: everyone\'s times, no route', () => {
     points: [haifa, telAviv, { lat: 31.25, lng: 34.79 }],
     modes: ['car', 'car', 'transit'],
     route: null,
-    places: [{ id: 'osm-node-9', name: 'קניון', lat: 32, lng: 34.9, category: 'cafe', openNow: null, closedOnShabbat: null, times: [100, 200, 300] }],
+    places: [{ id: 'osm-node-9', name: 'קניון', lat: 32, lng: 34.9, category: 'cafe', openNow: null, closedOnShabbat: null, times: [290, 100, 300] }],
   };
   const snap = makeSnapshot({
     at: 1,
@@ -140,9 +140,35 @@ test('a group snapshot: everyone\'s times, no route', () => {
   assert.equal(result.group, true);
   assert.equal(result.route, null);
   assert.deepEqual(result.modes, ['car', 'transit', 'transit']);
-  assert.deepEqual(result.places[0].times, [100, 200, 300]);
-  assert.equal(result.places[0].diff, 200);
+  assert.deepEqual(result.places[0].times, [290, 100, 300]);
+  // Judged by Haifa and Be'er Sheva, the farthest apart.
+  assert.deepEqual(result.places[0].pair, [0, 2]);
+  assert.equal(result.places[0].diff, 10);
   assert.deepEqual(q.extra, [{ label: 'באר שבע', lat: 31.25, lng: 34.79, source: 'link', mode: 'transit' }]);
+});
+
+const pointOf = ({ lat, lng }) => ({ lat, lng });
+
+test('a group\'s places are judged by the same two as on the sender\'s screen', () => {
+  // "My location", rounded for the link, came out nearer than a neighbour's address.
+  const third = { label: 'באר שבע', lat: 31.25, lng: 34.79, mode: 'car' };
+  const place = { id: 'osm-node-9', name: 'קניון', lat: 32, lng: 34.9, category: 'cafe', openNow: null, closedOnShabbat: null, times: [290, 100, 300], pair: [1, 2] };
+  const snap = makeSnapshot({ at: 1, points: [...points, third], result: { ...pairResult(), group: true, route: null, places: [place] }, query });
+  const back = parseSnapshot(JSON.parse(JSON.stringify(snap)));
+  assert.deepEqual(back, snap);
+  const { places } = snapshotToSearch(back).result;
+  assert.deepEqual(places[0].pair, [1, 2]);
+  assert.equal(places[0].diff, 200);
+  for (const pair of [[0, 0], [0, 3], [-1, 1], [0, 1.5], [0], [0, 1, 2], 'ab', null]) assert.equal(parseSnapshot({ ...snap, pair }), null, JSON.stringify(pair));
+  // Results stored before the two were: worked out from the points and how each travels.
+  const { pair, ...before } = snap;
+  assert.deepEqual(snapshotToSearch(parseSnapshot(before)).result.places[0].pair, [0, 2]);
+  const byBus = { ...before, points: [points[0], { ...points[1], ...pointOf(points[0]), mode: 'car', usedMode: 'transit' }, third] };
+  assert.deepEqual(snapshotToSearch(parseSnapshot(byBus)).result.places[0].pair, [1, 2]);
+  // Two people have no such choice.
+  const two = makeSnapshot({ at: 1, points, result: pairResult(), query });
+  assert.equal('pair' in two, false);
+  assert.equal(parseSnapshot({ ...two, pair: [0, 1] }), null);
 });
 
 test('a place\'s hours go with it, and whether it\'s open is as of when the link is opened', () => {

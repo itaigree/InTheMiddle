@@ -110,15 +110,23 @@ test('two sides score the same through scorePlace and scoreTimes', () => {
   assert.ok(Math.abs(travelScore([1500, 2700]) - (35 + 1.7 * 20)) < 1e-9);
 });
 
-test('a group is scored by its average trip and the gap between the longest and the shortest', () => {
-  // 30, 30 and 60 minutes: average 40, gap 30.
-  assert.ok(Math.abs(travelScore([1800, 1800, 3600], 'balanced') - (40 + 1.7 * 30)) < 1e-9);
-  // Everyone 40 minutes beats 20/20/50 (shorter on average) unless a gap is fine.
-  const even = [2400, 2400, 2400];
-  const uneven = [1200, 1200, 3000];
-  assert.ok(travelScore(even, 'balanced') < travelScore(uneven, 'balanced'));
-  assert.ok(travelScore(even, 'equal') < travelScore(uneven, 'equal'));
-  assert.ok(travelScore(uneven, 'gap') < travelScore(even, 'gap'));
+test('a group is held to the rule: the farthest two travel about the same, everyone else less', () => {
+  const min = (...m) => m.map((x) => x * 60);
+  // The first two are farthest apart. 82, 46 and 46 minutes against 60, 60 and 20: the
+  // second is fairer, whatever matters more.
+  for (const priority of ['equal', 'balanced', 'gap']) {
+    assert.ok(travelScore(min(60, 60, 20), priority) < travelScore(min(82, 46, 46), priority), priority);
+  }
+  // Living near the middle doesn't count against a place.
+  assert.ok(travelScore(min(55, 55, 10)) < travelScore(min(60, 60, 60)));
+  // As for a pair, plus a little for the rest: 50 and 40, then 10.
+  assert.ok(Math.abs(travelScore(min(10, 50, 40), 'balanced', [1, 2]) - (45 + 1.7 * 10 + 0.1 * 10)) < 1e-9);
+  // Someone who travels longer than those two counts in place of the longer of them.
+  assert.ok(Math.abs(travelScore(min(40, 40, 60), 'balanced') - (50 + 1.7 * 20 + 0.1 * 60)) < 1e-9);
+  // Of places equally fair to those two, the one nearer the rest comes first.
+  assert.ok(travelScore(min(50, 50, 10)) < travelScore(min(50, 50, 40)));
+  // Two from one area (0 and 1) and one far off: nearer the one is no better than halfway.
+  assert.ok(travelScore(min(35, 35, 33), 'equal', [0, 2]) < travelScore(min(37, 37, 25), 'equal', [0, 2]));
 });
 
 test('rankGroupPlaces drops places anyone cannot reach and sorts best-first', () => {
@@ -141,16 +149,11 @@ test('rerankPlaces re-sorts a group by its times', () => {
     [2400, 1200],
     [2400, 3000],
   ];
-  const ranked = rankGroupPlaces([place('even'), place('quick')], rows, { priority: 'equal' });
+  const ranked = rankGroupPlaces([place('even'), place('quick')], rows, { priority: 'equal', pair: [0, 2] });
   assert.deepEqual(ranked.map((p) => p.id), ['even', 'quick']);
   const again = rerankPlaces(ranked, { priority: 'gap' });
   assert.deepEqual(again.map((p) => p.id), ['quick', 'even']);
   assert.deepEqual(again[0].times, [1200, 1200, 3000]);
-});
-
-test('fairnessLevel takes a group as a list', () => {
-  assert.equal(fairnessLevel([1800, 1850, 1900]), 'great');
-  assert.equal(fairnessLevel([3600, 3700, 3600 + 6 * 60]), 'good');
-  assert.equal(fairnessLevel([600, 1200, 1800]), 'fair');
-  assert.equal(fairnessLevel([1800, 1900]), fairnessLevel(1800, 1900));
+  // By the same two as before.
+  assert.deepEqual(again, rankGroupPlaces([place('even'), place('quick')], rows, { priority: 'gap', pair: [0, 2] }));
 });

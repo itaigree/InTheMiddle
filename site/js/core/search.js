@@ -20,7 +20,7 @@ import { ProviderUnavailableError, isAbortError } from '../providers/errors.js';
  */
 export const MAX_CANDIDATES = 40;
 /** Fine sampling used when driving times come from the route itself (no API calls). */
-const TIMELINE_FRACTIONS = Array.from({ length: 49 }, (_, i) => (i + 1) / 50);
+export const TIMELINE_FRACTIONS = Array.from({ length: 49 }, (_, i) => (i + 1) / 50);
 /** Below this many places around the midpoint, the search area is widened (step by step). */
 export const MIN_PLACES = 6;
 
@@ -351,7 +351,8 @@ export async function routeInside(provider, a, b, areas, opts = {}) {
   return { route: found[0], bypass: 'failed' };
 }
 
-function hasTimeline(path, timeline) {
+/** Whether `timeline` holds a usable time for every vertex of `path`: rising, and above 0 at its end. */
+export function hasTimeline(path, timeline) {
   return (
     Array.isArray(timeline) &&
     timeline.length === path.length &&

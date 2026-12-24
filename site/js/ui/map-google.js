@@ -307,7 +307,7 @@ export async function createGoogleMapView(container, { mapId, onError, isCancell
     loaded,
 
     /** `points`: a group's starting points, in order (two people: `a` and `b`). */
-    showSearch({ a, b, points = [a, b], route, midpoint, radius }) {
+    showSearch({ a, b, points = [a, b], route, midpoint, radius, cutOff }) {
       clear(searchOverlays);
       clear([...placeMarkers.values()].map((e) => e.marker));
       placeMarkers = new Map();
@@ -330,19 +330,24 @@ export async function createGoogleMapView(container, { mapId, onError, isCancell
         searchOverlays.push(...routeLines);
       }
       searchOverlays.push(
-        new Circle({
-          map,
-          center: midpoint,
-          radius,
-          strokeColor: color,
-          strokeOpacity: 0.7,
-          strokeWeight: 1.5,
-          fillColor: color,
-          fillOpacity: 0.06,
-          clickable: false,
-        }),
-        // Places gather around the middle: its station stays above theirs (below only the picked one).
-        marker(midpoint, midContent(), { title: 'נקודת האמצע', zIndex: 900 }),
+        // No road between them: no middle, and nothing was searched around it.
+        ...(cutOff
+          ? []
+          : [
+              new Circle({
+                map,
+                center: midpoint,
+                radius,
+                strokeColor: color,
+                strokeOpacity: 0.7,
+                strokeWeight: 1.5,
+                fillColor: color,
+                fillOpacity: 0.06,
+                clickable: false,
+              }),
+              // Places gather around the middle: its station stays above theirs (below only the picked one).
+              marker(midpoint, midContent(), { title: 'נקודת האמצע', zIndex: 900 }),
+            ]),
         ...points.map((p, i) => marker({ lat: p.lat, lng: p.lng }, pinContent(`pin-${sideKind(i)}`, LETTERS[i]), { title: p.label, zIndex: 2000 })),
       );
       wholeBounds = new LatLngBounds();

@@ -2,8 +2,8 @@
 
 import { categoryById } from '../core/categories.js';
 import { haversine } from '../core/geo.js';
-import { formatDuration, formatCount, formatRating } from '../core/format.js';
-import { fairnessLevel } from '../core/ranking.js';
+import { formatDuration, durationMinutes, formatCount, formatRating } from '../core/format.js';
+import { fairnessLevel, fairTrips } from '../core/ranking.js';
 import { wazeUrl, googleMapsUrl } from './links.js';
 import { categoryRoundel } from './category-icons.js';
 
@@ -65,7 +65,7 @@ const ORDER_TEXT = {
 };
 /** …for three or more starting points. */
 const GROUP_ORDER_TEXT = {
-  equal: 'מסודרים קודם לפי כמה זמני הנסיעה שווים לכולם.',
+  equal: 'מסודרים קודם לפי כמה זמן הנסיעה שווה לשניים שהכי רחוקים זה מזה.',
   balanced: 'מסודרים לפי כמה הם מאוזנים וקרובים לכולם.',
   gap: 'מסודרים בעיקר לפי כמה הם קרובים, גם אם יש פער בין זמני הנסיעה.',
 };
@@ -78,7 +78,7 @@ export function renderSummary(container, result) {
   const fromMiddle = (p) => haversine(result.midpoint, p);
   const area = guessAreaName([...result.places].sort((x, y) => fromMiddle(x) - fromMiddle(y)));
   if (result.group) {
-    // A group's middle is where the longest trip is shortest: say how long that is.
+    // Only the two who are farthest apart travel about the same: say how long the longest trip is.
     if (area) container.append('נקודת האמצע נמצאת באזור ', el('strong', null, area), '. ');
     if (Number.isFinite(time)) {
       container.append(`הנסיעה הארוכה ביותר ${area ? 'אליה' : 'לנקודת האמצע'}: בערך `, el('strong', null, formatDuration(time)), '. ');
@@ -143,13 +143,74 @@ function fairnessText(place, labels) {
   return { level, text: `${formatDuration(place.diff)} יותר ${longer}` };
 }
 
-/** For a group: the gap between the longest and the shortest trip, and whose is longest. */
-function groupFairnessText(place, labels = []) {
-  const level = fairnessLevel(place.times);
-  if (place.diff < 60) return { level, text: 'אותו זמן נסיעה לכולם' };
-  const longest = place.times.indexOf(Math.max(...place.times));
-  const from = labels[longest] ? `מ${labels[longest]}` : `מנקודה ${SIDE_LETTERS[longest]}׳`;
-  return { level, text: `פער של ${formatDuration(place.diff)} בין הנסיעות · הכי ארוכה ${from}` };
+/**
+ * "מחיפה", or "מנקודה ג׳" for a starting point with no name. For sentences, so an
+ * address loses its own comma: "מהרצל 12 חיפה".
+ */
+const fromPoint = (labels, i) => (labels?.[i] ? `מ${labels[i].replace(/,\s+/g, ' ')}` : `מנקודה ${SIDE_LETTERS[i]}׳`);
+
+/**
+ * Why there are no places. `cutOff`: a group's starting points with no road to the
+ * rest (core/group.js), when that's why: other kinds of places wouldn't help.
+ */
+function emptyText(cutOff, labels) {
+  if (!cutOff?.length) return 'לא מצאנו מקומות מתאימים, גם אחרי שהרחבנו את החיפוש סביב האמצע. אפשר לבחור עוד סוגי מקומות, או לכבות סינון אם הוא פעיל.';
+  const from = [...new Set(cutOff.map((i) => fromPoint(labels, i)))].join(' ו');
+  return `לא מצאנו דרך ${from} לשאר נקודות היציאה, אז אין מקום שכולם יכולים להגיע אליו. ${cutOff.length > 1 ? 'כדאי לבדוק שאלה הכתובות הנכונות.' : 'כדאי לבדוק שזו הכתובת הנכונה.'}`;
+}
+
+/** Trips this close (in the minutes shown) are said to take the same time. */
+const SAME_TIME_MIN = 1;
+/** From this many names on, "everyone else" says it better. */
+const MANY_NAMES = 3;
+
+/**
+ * For a group, said of the two who are farthest apart: "אותו זמן מירושלים ומירוחם,
+ * ומנטע פחות", or "12 דק׳ יותר מירושלים מאשר מירוחם, ומנטע פחות". Whoever's trip is as
+ * long as the longest is named with it, and as short as the shorter one's, with that;
+ * "less" is less than all of those. (Someone in between isn't mentioned: the card has
+ * everyone's times.)
+ */
+export function groupFairnessText({ times, pair }, labels = []) {
+  const exact = fairTrips(times, pair);
+  const level = fairnessLevel(exact.longer, exact.shorter);
+  // By the minutes the card shows, so the line never says otherwise.
+  const shown = times.map(durationMinutes);
+  const { longer, shorter } = fairTrips(shown, pair);
+  const same = longer - shorter <= SAME_TIME_MIN;
+  const difference = formatDuration((longer - shorter) * 60);
+  const groupOf = (t) => {
+    if (t < shorter) return 'less';
+    if (same || t === longer) return 'long';
+    return t === shorter ? 'short' : 'between';
+  };
+  const groups = { long: [], short: [], less: [], between: [] };
+  shown.forEach((t, i) => groups[groupOf(t)].push(i));
+  const { long, short, less, between } = groups;
+  if (long.length === times.length) return { level, text: 'אותו זמן נסיעה לכולם' };
+
+  /** "מחיפה, מתל אביב ומירושלים": a name two of them share is said once, or with its letter when that wouldn't do. */
+  const names = (sides) => {
+    // Their trips differ, or they are all there is to compare.
+    const apart = (i, k) => !sides.includes(k) || (same && sides.every((side) => labels[side] === labels[i]));
+    const from = sides.map((i) => {
+      const shared = labels[i] && labels.some((label, k) => k !== i && label === labels[i] && apart(i, k));
+      return fromPoint(labels, i) + (shared ? ` (${SIDE_LETTERS[i]}׳)` : '');
+    });
+    const each = from.filter((name, k) => from.indexOf(name) === k);
+    return each.length > 1 ? `${each.slice(0, -1).join(', ')} ו${each[each.length - 1]}` : each[0];
+  };
+  let text;
+  if (same) {
+    if (long.length >= MANY_NAMES && less.length === 1) return { level, text: `אותו זמן מכולם, רק ${names(less)} פחות` };
+    text = `אותו זמן ${names(long)}`;
+  } else {
+    const nobodyElse = !less.length && !between.length;
+    if (nobodyElse && long.length >= MANY_NAMES) return { level, text: `${difference} פחות ${names(short)} מאשר מכל השאר` };
+    text = `${difference} יותר ${names(long)} מאשר ${nobodyElse && short.length >= MANY_NAMES ? 'מכל השאר' : names(short)}`;
+  }
+  if (less.length) text += less.length > 1 && !between.length ? ', ומהשאר פחות' : `, ו${names(less)} פחות`;
+  return { level, text };
 }
 
 /**
@@ -212,12 +273,13 @@ function openText(place) {
  * group's `times`); `numbering` maps place id → the number shown on its map
  * marker; `photoIds` are the places allowed to show a photo (default: the
  * first MAX_PHOTOS). For a group, `modes` and `labels.all` list every
- * starting point's mode and name, in order.
+ * starting point's mode and name, in order, and `cutOff` lists those with no road
+ * to the rest, if that's why there are no places.
  */
-export function renderPlaces(list, template, places, { modeA, modeB, modes, labels, numbering, photoIds, showOpenState, onSelect, onShare }) {
+export function renderPlaces(list, template, places, { modeA, modeB, modes, labels, cutOff, numbering, photoIds, showOpenState, onSelect, onShare }) {
   list.replaceChildren();
   if (!places.length) {
-    list.append(el('li', 'empty-results', 'לא מצאנו מקומות מתאימים, גם אחרי שהרחבנו את החיפוש סביב האמצע. אפשר לבחור עוד סוגי מקומות, או לכבות סינון אם הוא פעיל.'));
+    list.append(el('li', 'empty-results', emptyText(cutOff, labels?.all)));
     return;
   }
   places.forEach((place, index) => {

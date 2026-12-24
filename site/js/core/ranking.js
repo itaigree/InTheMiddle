@@ -16,14 +16,33 @@ export const PRIORITIES = { equal: 3.5, balanced: 1.7, gap: 0.2 };
 const CLOSED_PENALTY_MIN = 15;
 
 /**
- * The travel part of a score, in minutes: the average trip plus the gap between
- * the longest and the shortest (for two sides, the difference between them),
- * weighted by `priority`. Lower is better.
+ * How much the trips of a group's others count (as a share of their average): a
+ * little, so that of two places equally good for the two who are farthest apart, the
+ * one nearer everyone else comes first.
  */
-export function travelScore(times, priority = 'balanced') {
-  const meanMin = times.reduce((sum, t) => sum + t, 0) / times.length / 60;
-  const gapMin = (Math.max(...times) - Math.min(...times)) / 60;
-  return meanMin + (PRIORITIES[priority] ?? PRIORITIES.balanced) * gapMin;
+const REST_WEIGHT = 0.1;
+
+/**
+ * The two trips a place is judged by, {longer, shorter} in seconds. Of two sides:
+ * theirs. In a group, the two who are farthest apart (`pair`, their indices) should
+ * travel about the same and everyone else less, so: the shorter of those two's, and
+ * the longest of all (one of those two's, unless someone else travels longer).
+ */
+export function fairTrips(times, pair = [0, 1]) {
+  return { longer: Math.max(...times), shorter: Math.min(times[pair[0]], times[pair[1]]) };
+}
+
+/**
+ * The travel part of a score, in minutes: the average of the two trips (see
+ * fairTrips) plus the difference between them, weighted by `priority`. A group's
+ * others count only a little. Lower is better.
+ */
+export function travelScore(times, priority = 'balanced', pair = [0, 1]) {
+  const { longer, shorter } = fairTrips(times, pair);
+  const rest = times.filter((_, i) => !pair.includes(i));
+  const restMean = rest.length ? rest.reduce((sum, t) => sum + t, 0) / rest.length : 0;
+  const weight = PRIORITIES[priority] ?? PRIORITIES.balanced;
+  return ((longer + shorter) / 2 + weight * (longer - shorter) + REST_WEIGHT * restMean) / 60;
 }
 
 /**
@@ -35,9 +54,9 @@ export function scorePlace(place, timeA, timeB, options = {}) {
   return scoreTimes(place, [timeA, timeB], options);
 }
 
-/** scorePlace for any number of sides: `times` holds each side's trip (seconds). */
-export function scoreTimes(place, times, { preferOpen = false, priority = 'balanced' } = {}) {
-  let score = travelScore(times, priority);
+/** scorePlace for any number of sides: `times` holds each side's trip (seconds), `pair` a group's farthest two. */
+export function scoreTimes(place, times, { preferOpen = false, priority = 'balanced', pair } = {}) {
+  let score = travelScore(times, priority, pair);
   if (Number.isFinite(place.rating) && place.rating > 0) {
     const confidence = Math.min(1, Math.log10((place.ratingCount || 0) + 1) / 3);
     score -= (place.rating - 4) * RATING_WEIGHT_MIN * confidence;
@@ -65,9 +84,9 @@ export function rankPlaces(places, timesA, timesB, options = {}) {
 }
 
 /**
- * rankPlaces for a group: `timesBySide[side][place]`. Each ranked place carries
- * `times` (one per side, in the sides' order) and `diff`, the gap between the
- * longest and the shortest trip. Places that anyone cannot reach are dropped.
+ * rankPlaces for a group: `timesBySide[side][place]`, and in the options `pair`, the
+ * two who are farthest apart. Each ranked place carries `times` (one per side, in the
+ * sides' order), that `pair`, and `diff`, how far it is from the rule (see fairTrips). Places that anyone cannot reach are dropped.
  */
 export function rankGroupPlaces(places, timesBySide, options = {}) {
   return places
@@ -75,17 +94,22 @@ export function rankGroupPlaces(places, timesBySide, options = {}) {
     .filter(({ times }) => times.every(isTime))
     .map(({ place, times }) => ({
       ...place,
-      times,
-      diff: Math.max(...times) - Math.min(...times),
+      ...groupTimes(times, options.pair),
       score: scoreTimes(place, times, options),
     }))
     .sort((x, y) => x.score - y.score);
 }
 
+/** What a group's place carries about its trips. */
+export function groupTimes(times, pair = [0, 1]) {
+  const { longer, shorter } = fairTrips(times, pair);
+  return { times, pair, diff: longer - shorter };
+}
+
 /** `ranked` (from rankPlaces or rankGroupPlaces) scored again with other options, e.g. another priority. */
 export function rerankPlaces(ranked, options = {}) {
   return ranked
-    .map((p) => ({ ...p, score: p.times ? scoreTimes(p, p.times, options) : scorePlace(p, p.timeA, p.timeB, options) }))
+    .map((p) => ({ ...p, score: p.times ? scoreTimes(p, p.times, { ...options, pair: p.pair }) : scorePlace(p, p.timeA, p.timeB, options) }))
     .sort((x, y) => x.score - y.score);
 }
 
@@ -116,13 +140,12 @@ export function pickTop(ranked, { limit = 20, perCategory = Infinity } = {}) {
 }
 
 /**
- * 'great' | 'good' | 'fair' — how evenly the trip is split between the sides:
- * fairnessLevel(timeA, timeB), or fairnessLevel([t1, t2, t3, ...]) for a group.
+ * 'great' | 'good' | 'fair' — how evenly the trip is split between two sides (of a
+ * group's trips, the two that fairTrips gives).
  */
-export function fairnessLevel(...args) {
-  const times = Array.isArray(args[0]) ? args[0] : args;
-  const longer = Math.max(...times, 1);
-  const diff = Math.max(...times) - Math.min(...times);
+export function fairnessLevel(timeA, timeB) {
+  const longer = Math.max(timeA, timeB, 1);
+  const diff = Math.abs(timeA - timeB);
   if (diff <= 3 * 60 || diff / longer <= 0.08) return 'great';
   if (diff <= 8 * 60 || diff / longer <= 0.2) return 'good';
   return 'fair';
