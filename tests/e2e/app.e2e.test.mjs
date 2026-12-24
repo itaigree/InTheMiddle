@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import fs from 'node:fs';
 import { startServer } from './server.mjs';
+import { launchPlainBrowser } from './plain-browser.mjs';
 import { mockOsm, mockGoogle, mockShare, mockFirestore, blockExternal } from './mocks.mjs';
 
 function loadPlaywright() {
@@ -2111,18 +2112,6 @@ async function swUntil(page, fn, timeout = 15000) {
   assert.fail(`timed out: ${JSON.stringify(state)}`);
 }
 
-/**
- * A browser stops an idle worker after about 30 s, and a new version waiting to
- * take over may wait for that. Workers attached to DevTools (as here) are never
- * stopped, so do it.
- */
-async function stopIdleWorkers(context, page) {
-  const cdp = await context.newCDPSession(page);
-  await cdp.send('ServiceWorker.enable');
-  await cdp.send('ServiceWorker.stopAllWorkers');
-  await cdp.detach();
-}
-
 const swUpdate = (page) => page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update().catch(() => {}));
 const swUpdated = (s) => !s.waiting && !s.installing && s.active === 'activated' && s.caches.includes('inthemiddle-v2');
 const fileVersion = (page, file) => page.evaluate(async (f) => (await fetch(f)).headers.get('x-version'), file);
@@ -2192,24 +2181,43 @@ test('service worker: with its cache gone, a slow page load just waits for the n
   await context.close();
 });
 
+// In a plain browser (see plain-browser.mjs): with Playwright's debugger on the workers, v1 sometimes
+// wasn't stopped to make way for v2, and the page it was opening then loaded its files past it.
 test('service worker: a page opening from the cache just as a new version takes over keeps its version\'s files', async () => {
-  const { server, context, page } = await swInstall();
-  server.delays['/index.html'] = 6000;
-  const opening = await context.newPage();
-  const loaded = opening.goto(server.url);
-  // v2 installs while v1 is still waiting for the network on that page.
-  await page.waitForTimeout(3000);
-  server.setVersion('v2');
-  await swUpdate(page);
-  await loaded;
-  delete server.delays['/index.html'];
-  await page.waitForTimeout(1000);
-  if ((await swState(page)).waiting) await stopIdleWorkers(context, page);
-  await swUntil(page, swUpdated);
-  assert.equal(await fileVersion(opening, 'js/main.js'), 'v1');
-  assert.equal(await fileVersion(opening, 'js/ui/map-leaflet.js'), 'v1');
-  assert.ok((await swState(page)).caches.includes('inthemiddle-v1'));
-  await context.close();
+  const server = await startServer({ overrides: { '/config.js': configJs('') } });
+  servers.push(server);
+  server.setVersion('v1');
+  const plain = await launchPlainBrowser(chromium.executablePath());
+  try {
+    const page = await plain.open(server.url);
+    await page.waitForLoad();
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.register('sw.js');
+      await navigator.serviceWorker.ready;
+    });
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+    server.delays['/index.html'] = 6000;
+    const opening = await plain.open(server.url);
+    // v2 installs while v1 is still waiting for the network on that page.
+    await page.waitForTimeout(3000);
+    server.setVersion('v2');
+    await swUpdate(page);
+    await opening.waitForLoad();
+    delete server.delays['/index.html'];
+    await swUntil(page, swUpdated);
+    // Every file it loaded came through a worker, and what it loads from now on is v1's too.
+    const files = await opening.evaluate(() =>
+      performance.getEntriesByType('resource').filter((e) => e.name.startsWith(location.origin)).map((e) => ({ name: e.name, viaWorker: e.workerStart > 0 })),
+    );
+    assert.ok(files.some((f) => f.name.endsWith('/js/core/search.js')), 'the page loaded its files');
+    assert.deepEqual(files.filter((f) => !f.viaWorker), []);
+    assert.equal(await fileVersion(opening, 'js/main.js'), 'v1');
+    assert.equal(await fileVersion(opening, 'js/ui/map-leaflet.js'), 'v1');
+    assert.equal(await fileVersion(page, 'js/main.js'), 'v2');
+    assert.ok((await swState(page)).caches.includes('inthemiddle-v1'));
+  } finally {
+    await plain.close();
+  }
 });
 
 test('service worker: a page load while the next version installs leaves its cache alone', async () => {
