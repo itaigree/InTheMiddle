@@ -3,8 +3,9 @@ Everything reaches `main` through a pull request, and its description starts wit
 `.github/pull_request_template.md`: `מצב` (where the project stands once this is merged), `ממך` (`כלום`, or one `- [ ]` per
 thing only the owner can do), `החלטה` (`אין`, or the question, the options and your recommendation) and `הצעד הבא`. The
 owner reads them on a phone, at https://itaigree.github.io/Projects/, so keep them short, plain and true; the repo is
-public, so no keys or private details. The `pr-status` check (`.github/workflows/pr-status.yml`) fails until they are filled
-in: don't merge before it passes. If it fails, fix the description, and it runs again by itself. Never go around it.
+public, so no keys or private details.
+`main` requires the `pr-status` check (`.github/workflows/pr-status.yml`), which fails until they are filled in. If it
+fails, fix the description: the check runs again by itself. Never go around it.
 
 That page lists every unticked task and open decision, from open and from old pull requests, until it is closed where it was
 written:
