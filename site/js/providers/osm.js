@@ -209,14 +209,17 @@ const isServerDown = (err) => !err.status || err.status === 429 || err.status >=
 async function osrmFetch(path, userMessage) {
   const left = [...OSRM_URLS];
   let lastError;
+  let cutShort = null; // a server that may only be slow
   while (left.length) {
     let base;
+    let timeoutMs;
     try {
       const data = await osrmGate(() => {
         const working = left.find((url) => !(Date.now() - osrmFailedAt.get(url) < OSRM_REST_MS));
         base = working ?? left[0];
         left.splice(left.indexOf(base), 1);
-        return fetchJson(`${base}${path}`, left.length ? { timeoutMs: OSRM_FIRST_TIMEOUT_MS } : {});
+        if (left.length) timeoutMs = OSRM_FIRST_TIMEOUT_MS;
+        return fetchJson(`${base}${path}`, { timeoutMs });
       });
       osrmFailedAt.delete(base);
       return data;
@@ -224,6 +227,13 @@ async function osrmFetch(path, userMessage) {
       if (isAbortError(err)) throw err;
       if (isServerDown(err)) osrmFailedAt.set(base, Date.now());
       lastError = err;
+      const timedOut = err.cause?.name === 'TimeoutError';
+      if (timedOut && timeoutMs) cutShort = base;
+      // The others turned it down at once: back to the one that wasn't given its full time.
+      else if (!timedOut && !left.length && cutShort) {
+        left.push(cutShort);
+        cutShort = null;
+      }
       console.warn(`${base} failed${left.length ? ', trying the next server' : ''}`, err);
     }
   }

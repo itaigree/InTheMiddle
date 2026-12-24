@@ -491,7 +491,7 @@ function locate(key, button) {
     () => {
       if (!done()) return;
       showStatus('error', 'לא הצלחנו לקבל את המיקום שלך. אפשר לבדוק שהרשאת המיקום מופעלת, או פשוט להקליד כתובת.');
-      revealStatus();
+      if (!isTypingPoint()) revealStatus();
     },
     { enableHighAccuracy: false, timeout: 15000, maximumAge: 5 * 60 * 1000 },
   );
@@ -714,6 +714,11 @@ function recheckForm() {
  */
 function revealStatus() {
   $('status').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+/** Whether the user is in a starting point's field, so nothing may scroll it away. */
+function isTypingPoint() {
+  return sideKeys().some((key) => sides[key].input === document.activeElement);
 }
 
 /** An error on screen (e.g. the user's own failed search), which a re-run they didn't ask for leaves alone. */
@@ -952,13 +957,12 @@ async function runSearch({ request = null, redo = false, background = false, pic
     // place it opened on if any; the address bar stays as it is.
     history.replaceState({ search: searchLink(result.query, { own: true, place: pick }) }, '');
     // A re-run doesn't scroll away from a field the user is typing in, or to an error it leaves on screen.
-    const typing = sideKeys().some((key) => sides[key].input === document.activeElement);
-    await showResult(result.res, result.provider, { scroll: !(background && (typing || quiet())), status: !quiet(), pick, fold: !background });
+    await showResult(result.res, result.provider, { scroll: !(background && (isTypingPoint() || quiet())), status: !quiet(), pick, fold: !background });
   } catch (err) {
     if (seq !== searchSeq) return;
     console.error(err);
     if (!quiet()) showStatus('error', err.userMessage || 'משהו השתבש בחיפוש. כדאי לנסות שוב בעוד רגע.');
-    if (!background) revealStatus();
+    if (!background && !isTypingPoint()) revealStatus();
     restoreShownMap();
   } finally {
     if (seq === searchSeq) {

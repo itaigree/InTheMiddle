@@ -1828,6 +1828,33 @@ test('"my location" leaves the notice about the results on screen, and clears on
   await context.close();
 });
 
+test('phones: an error that comes late doesn\'t scroll away the field being typed in', async () => {
+  // As tall as what a phone shows above its keyboard.
+  const { page, context, errors } = await openApp({ viewport: { width: 412, height: 420 }, contextOptions: { hasTouch: true, isMobile: true } });
+  await page.evaluate(() => {
+    navigator.geolocation.getCurrentPosition = (_, fail) => (window.failLocation = () => fail({ code: 3 }));
+  });
+  await page.locator('.locate[data-side="a"]').tap();
+  await page.locator('#input-b').tap();
+  await page.locator('#input-b').pressSequentially('חיפ');
+  const top = () => page.locator('#input-b').evaluate((el) => Math.round(el.getBoundingClientRect().top));
+  const before = await top();
+  await page.evaluate(() => window.failLocation());
+  await page.locator('#status[data-kind="error"]').waitFor();
+  await page.waitForTimeout(600); // a smooth scroll would be on its way
+  assert.equal(await top(), before);
+  // Not typing any more: the error is brought into view.
+  await page.locator('#input-b').blur();
+  await page.locator('.locate[data-side="a"]').tap();
+  await page.evaluate(() => window.failLocation());
+  await page.waitForFunction(() => {
+    const r = document.getElementById('status').getBoundingClientRect();
+    return r.height && r.top >= 0 && r.bottom <= window.innerHeight;
+  }, null, { timeout: 5000 });
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test('swapping the two points clears a "missing" mark, which was about the text that moved', async () => {
   const { page, context } = await openApp();
   await page.locator('#input-b').fill('תל אביב');

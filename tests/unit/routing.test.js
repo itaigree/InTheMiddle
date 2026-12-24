@@ -11,7 +11,7 @@ const b = { lat: 32.08, lng: 34.9 };
 
 /**
  * A fresh provider on a fake clock, with fake servers: `servers[host]` is how one answers:
- * 'ok', 'hang' (accepts and never answers), or an HTTP status.
+ * 'ok', 'hang' (accepts and never answers), 'slow' (answers after 12 seconds), or an HTTP status.
  */
 async function setup(t, servers) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse('2026-10-21T18:30:00Z') });
@@ -21,17 +21,23 @@ async function setup(t, servers) {
     const u = new URL(url);
     asked.push(u.host);
     const answer = servers[u.host];
-    if (answer === 'hang') {
-      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    if (answer === 'hang' || answer === 'slow') {
+      return new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        if (answer === 'slow') setTimeout(() => resolve(reply(u)), 12000);
+      });
     }
     if (answer !== 'ok') return Promise.resolve(new Response('{}', { status: answer }));
+    return Promise.resolve(reply(u));
+  });
+  const reply = (u) => {
     if (u.pathname.includes('/route/')) {
       const coordinates = [[a.lng, a.lat], [b.lng, b.lat]];
-      return Promise.resolve(Response.json({ code: 'Ok', routes: [{ distance: 1, duration: 1200, geometry: { coordinates }, legs: [{ annotation: { duration: [1200] } }] }] }));
+      return Response.json({ code: 'Ok', routes: [{ distance: 1, duration: 1200, geometry: { coordinates }, legs: [{ annotation: { duration: [1200] } }] }] });
     }
     const [sources, targets] = ['sources', 'destinations'].map((k) => u.searchParams.get(k).split(';'));
-    return Promise.resolve(Response.json({ code: 'Ok', durations: sources.map(() => targets.map(() => 600)) }));
-  });
+    return Response.json({ code: 'Ok', durations: sources.map(() => targets.map(() => 600)) });
+  };
   // A new copy of the module, so no test starts with what another one learned.
   const { createOsmProvider } = await import(`../../site/js/providers/osm.js?${encodeURIComponent(t.name)}`);
   const osm = createOsmProvider();
@@ -96,6 +102,17 @@ test('a routing server that is resting is still asked when the other one fails',
   const { error, seconds } = await timed(search);
   assert.match(error.userMessage, /לא הצלחנו לחשב את הדרך/);
   assert.ok(seconds < 35, `${seconds} s`);
+});
+
+test('a routing server that is only slow gets its full time when the other one is down', async (t) => {
+  for (const [first, second] of [[503, 'slow'], ['slow', 503]]) {
+    await t.test(`${first}, ${second}`, async (t) => {
+      const { timed, search } = await setup(t, { [FIRST]: first, [SECOND]: second });
+      const { value, error, seconds } = await timed(search);
+      assert.deepEqual(value, FOUND, error?.message);
+      assert.ok(seconds < 75, `${seconds} s`); // three requests of 12 s, each cut short once first
+    });
+  }
 });
 
 test('a request a routing server refuses doesn\'t make it rest', async (t) => {
