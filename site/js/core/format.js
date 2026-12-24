@@ -3,10 +3,13 @@
 const numberFmt = new Intl.NumberFormat('he-IL');
 const decimalFmt = new Intl.NumberFormat('he-IL', { maximumFractionDigits: 1 });
 
+/** The minutes formatDuration shows. */
+export const durationMinutes = (seconds) => Math.max(1, Math.round(seconds / 60));
+
 /** "35 דק׳", "שעה", "שעה ו-5 דק׳", "שעתיים ו-10 דק׳", "3 שעות ו-20 דק׳". */
 export function formatDuration(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return '—';
-  const totalMin = Math.max(1, Math.round(seconds / 60));
+  const totalMin = durationMinutes(seconds);
   if (totalMin < 60) return `${totalMin} דק׳`;
   const hours = Math.floor(totalMin / 60);
   const minutes = totalMin % 60;

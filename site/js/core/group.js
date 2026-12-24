@@ -3,9 +3,9 @@
 // farthest apart travel about the same, and everyone else travels less.
 //
 //   1. Take the two who are farthest apart (as the crow flies, counting public
-//      transport as slower) and find the point on the road between them where their trips take the same time, as search.js does
-//      for two people.
-//   2. Time everyone to it. If those two do travel about the same and nobody else
+//      transport as slower) and find the point on the road between them where their
+//      trips take the same time, as search.js does for two people.
+//   2. Time the others to it. If those two do travel about the same and nobody else
 //      travels longer, that's the middle.
 //   3. Otherwise (three about as far apart, or no road between those two) look in the
 //      area the group surrounds. Start at the centre of the smallest circle around
@@ -20,7 +20,7 @@
 //
 // The middle doesn't depend on the priority, so changing that later re-sorts without
 // searching again. Steps 1 and 2 usually cost one route (it comes with the driving
-// times along it) and one travel-time lookup per person; the rings cost (people ×
+// times along it) and one travel-time lookup per other person; the rings cost (people ×
 // points) lookups, which Google bills, so they are kept small: 7 points, then 6.
 
 import { haversine, offsetMeters, metersFrom, farthestPair, samplePath, pointAtFraction, valuesAlongPath } from './geo.js';
@@ -96,9 +96,8 @@ export function ringAround(center, radius, count = RING_POINTS, rotation = 0) {
  * shorter trips on average), or -1. `rows[side][point]` are travel times in seconds.
  *
  * The longest trip is what the enclosing circle approximates and what the summary
- * reports, and a point worse for everyone can never win by it. The measure places
- * are ranked by rewards a smaller gap, so it could: with one person between the
- * others, it moved the middle off to the side, where everyone travels further.
+ * reports, and a point worse for everyone can never win by it. (By the measure places
+ * are ranked by it could, since that one rewards a smaller gap.)
  * The middle doesn't depend on the priority, so changing it still only re-sorts.
  */
 export function fairestPoint(rows, count) {
@@ -213,42 +212,49 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
   /** Where the provider met the road for a destination, when it says (see providers/README.md). */
   const roads = new Map();
 
-  /** These sides can't go by transit after all: they drive, and whoever asked starts over (see SWITCHED). */
+  /**
+   * These sides (and whoever starts where they do, the same way) can't go by transit
+   * after all: they drive, and whoever asked starts over (see SWITCHED).
+   */
   function drive(sides, notice) {
     addNotice(notice);
-    for (const i of sides) modes[i] = 'car';
+    const theirs = new Set(sides.map(knownTimes));
+    for (const i of everyone.filter((k) => theirs.has(knownTimes(k)))) modes[i] = 'car';
     throw SWITCHED;
   }
 
   /**
    * Travel times (seconds, or null) from `sides` to `dests`, as rows[side][dest]. Only
-   * what isn't known yet is asked for (it's billed), one request per mode. Sides whose
-   * transit request fails outright (as opposed to finding no service) drive.
+   * what isn't known yet is asked for (it's billed): one request per mode, for all who
+   * lack the same times. When a transit request fails outright (as opposed to finding
+   * no service), everyone drives: the next one would most likely fail too, and the
+   * free server can take most of a minute to.
    */
   async function timesTo(dests, sides = everyone) {
-    const byMode = new Map();
+    const requests = new Map(); // mode and destinations -> {mode, missing, from: Map(times -> starting point)}
     for (const i of sides) {
       const times = knownTimes(i);
-      if (dests.every((d) => times.has(keyOf(d)))) continue;
-      if (!byMode.has(modes[i])) byMode.set(modes[i], new Map());
-      byMode.get(modes[i]).set(times, points[i]);
+      const missing = dests.filter((d) => !times.has(keyOf(d)));
+      if (!missing.length) continue;
+      const same = [modes[i], ...missing.map(keyOf)].join(' ');
+      if (!requests.has(same)) requests.set(same, { mode: modes[i], missing, from: new Map() });
+      requests.get(same).from.set(times, points[i]);
     }
     let transitFailed = false;
     await Promise.all(
-      [...byMode].map(async ([mode, asked]) => {
-        const missing = dests.filter((d) => [...asked.keys()].some((times) => !times.has(keyOf(d))));
+      [...requests.values()].map(async ({ mode, missing, from }) => {
         try {
-          const rows = await provider.travelTimes([...asked.values()], missing, mode, opts);
-          [...asked.keys()].forEach((times, k) => missing.forEach((d, j) => times.set(keyOf(d), rows[k]?.[j] ?? null)));
+          const rows = await provider.travelTimes([...from.values()], missing, mode, opts);
+          [...from.keys()].forEach((times, k) => missing.forEach((d, j) => times.set(keyOf(d), rows[k]?.[j] ?? null)));
           rows.snapped?.forEach((road, j) => road && roads.set(keyOf(missing[j]), road));
         } catch (err) {
           if (mode !== 'transit' || err instanceof ProviderUnavailableError || isAbortError(err)) throw err;
-          console.warn('transit routing failed; those sides will drive', err);
+          console.warn('transit routing failed; everyone will drive', err);
           transitFailed = true;
         }
       }),
     );
-    if (transitFailed) drive(sides.filter((i) => modes[i] === 'transit'), 'transit-error');
+    if (transitFailed) drive(everyone.filter((i) => modes[i] === 'transit'), 'transit-error');
     return points.map((_, i) => (sides.includes(i) ? dests.map((d) => knownTimes(i).get(keyOf(d))) : null));
   }
 
@@ -272,8 +278,8 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
   /** The road between sides i and j: {path, timeline, bypass}, or null (none, or the route server is down). */
   const roadsBetween = new Map();
   async function roadBetween(i, j) {
-    const pair = `${i},${j}`;
-    if (!roadsBetween.has(pair)) {
+    const ends = `${keyOf(points[i])} ${keyOf(points[j])}`;
+    if (!roadsBetween.has(ends)) {
       let route = null;
       let bypass = null;
       try {
@@ -284,9 +290,9 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
         console.warn('route failed, looking in the area between everyone', err);
       }
       const usable = route?.path?.length >= 2;
-      roadsBetween.set(pair, usable ? { path: route.path, timeline: hasTimeline(route.path, route.timeline) ? route.timeline : null, bypass } : null);
+      roadsBetween.set(ends, usable ? { path: route.path, timeline: hasTimeline(route.path, route.timeline) ? route.timeline : null, bypass } : null);
     }
-    return roadsBetween.get(pair);
+    return roadsBetween.get(ends);
   }
 
   /**
@@ -305,7 +311,8 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
     const others = [i, j].filter((k) => !drives(k));
     const timed = others.length ? await timesTo(samplePath(path, fractions), others) : [];
     needService(others);
-    const balance = findEqualTimeFraction(fractions, drives(i) ? along : timed[i], drives(j) ? along.map((t) => timeline[timeline.length - 1] - t) : timed[j]);
+    const total = timeline?.[timeline.length - 1];
+    const balance = findEqualTimeFraction(fractions, drives(i) ? along : timed[i], drives(j) ? along.map((t) => total - t) : timed[j]);
     let at = pointAtFraction(path, balance.fraction);
     let { fraction } = balance;
     if (!allowed(at)) {
@@ -314,6 +321,13 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
       if (!inside) return null;
       at = inside.point;
       fraction = inside.fraction;
+    }
+    // Those two's driving times to it are the road's. (Asked for, one of them would be timed
+    // to the other side of a divided road: on to the next interchange, and back.)
+    if (along) {
+      const [there] = valuesAlongPath(path, timeline, [fraction]);
+      if (drives(i)) knownTimes(i).set(keyOf(at), there);
+      if (drives(j)) knownTimes(j).set(keyOf(at), total - there);
     }
     const times = (await timesTo([at])).map(([t]) => t);
     // A bus may not stop right there: go by where it stops along the road on both sides.
@@ -454,8 +468,9 @@ export async function findGroupMiddle(query, provider, { onProgress = () => {} }
       ranked = rankGroupPlaces(candidates, rows, { preferOpen: !departure, priority: query.priority, pair: middle.pair });
     }
     // There is transit around the middle, but none of the places, near or far, can be
-    // reached by it: driving after all, to the same places, nearest the middle first.
-    // (All of those by transit, when each got somewhere but nowhere everyone did.)
+    // reached by it: they drive after all, and the middle is found again (the same
+    // places are kept if it barely moved). (All of those by transit, when each got
+    // somewhere but nowhere everyone did.)
     const byTransit = ranked.length || !checked.size ? [] : everyone.filter((i) => modes[i] === 'transit');
     const nowhere = byTransit.filter((i) => !reached.has(i));
     const stranded = nowhere.length ? nowhere : byTransit;

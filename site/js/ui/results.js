@@ -2,7 +2,7 @@
 
 import { categoryById } from '../core/categories.js';
 import { haversine } from '../core/geo.js';
-import { formatDuration, formatCount, formatRating } from '../core/format.js';
+import { formatDuration, durationMinutes, formatCount, formatRating } from '../core/format.js';
 import { fairnessLevel, fairTrips } from '../core/ranking.js';
 import { wazeUrl, googleMapsUrl } from './links.js';
 import { categoryRoundel } from './category-icons.js';
@@ -143,8 +143,11 @@ function fairnessText(place, labels) {
   return { level, text: `${formatDuration(place.diff)} יותר ${longer}` };
 }
 
-/** "מחיפה", or "מנקודה ג׳" for a starting point with no name. */
-const fromPoint = (labels, i) => (labels?.[i] ? `מ${labels[i]}` : `מנקודה ${SIDE_LETTERS[i]}׳`);
+/**
+ * "מחיפה", or "מנקודה ג׳" for a starting point with no name. For sentences, so an
+ * address loses its own comma: "מהרצל 12 חיפה".
+ */
+const fromPoint = (labels, i) => (labels?.[i] ? `מ${labels[i].replace(/,\s+/g, ' ')}` : `מנקודה ${SIDE_LETTERS[i]}׳`);
 
 /**
  * Why there are no places. `cutOff`: a group's starting points with no road to the
@@ -152,12 +155,12 @@ const fromPoint = (labels, i) => (labels?.[i] ? `מ${labels[i]}` : `מנקודה
  */
 function emptyText(cutOff, labels) {
   if (!cutOff?.length) return 'לא מצאנו מקומות מתאימים, גם אחרי שהרחבנו את החיפוש סביב האמצע. אפשר לבחור עוד סוגי מקומות, או לכבות סינון אם הוא פעיל.';
-  const from = cutOff.map((i) => fromPoint(labels, i)).join(' ו');
+  const from = [...new Set(cutOff.map((i) => fromPoint(labels, i)))].join(' ו');
   return `לא מצאנו דרך ${from} לשאר נקודות היציאה, אז אין מקום שכולם יכולים להגיע אליו. ${cutOff.length > 1 ? 'כדאי לבדוק שאלה הכתובות הנכונות.' : 'כדאי לבדוק שזו הכתובת הנכונה.'}`;
 }
 
-/** Trips this close (seconds) are said to take the same time. */
-const SAME_TIME_SEC = 60;
+/** Trips this close (in the minutes shown) are said to take the same time. */
+const SAME_TIME_MIN = 1;
 /** From this many names on, "everyone else" says it better. */
 const MANY_NAMES = 3;
 
@@ -168,24 +171,30 @@ const MANY_NAMES = 3;
  * "less" is less than all of those. (Someone in between isn't mentioned: the card has
  * everyone's times.)
  */
-export function groupFairnessText({ times, pair, diff }, labels = []) {
-  const { longer, shorter } = fairTrips(times, pair);
-  const level = fairnessLevel(longer, shorter);
-  const same = diff < SAME_TIME_SEC;
+export function groupFairnessText({ times, pair }, labels = []) {
+  const exact = fairTrips(times, pair);
+  const level = fairnessLevel(exact.longer, exact.shorter);
+  // By the minutes the card shows, so the line never says otherwise.
+  const shown = times.map(durationMinutes);
+  const { longer, shorter } = fairTrips(shown, pair);
+  const same = longer - shorter <= SAME_TIME_MIN;
+  const difference = formatDuration((longer - shorter) * 60);
   const groupOf = (t) => {
-    if (longer - t < SAME_TIME_SEC) return 'long';
-    if (!same && Math.abs(t - shorter) < SAME_TIME_SEC) return 'short';
-    return t < shorter ? 'less' : 'between';
+    if (t < shorter) return 'less';
+    if (same || t === longer) return 'long';
+    return t === shorter ? 'short' : 'between';
   };
   const groups = { long: [], short: [], less: [], between: [] };
-  times.forEach((t, i) => groups[groupOf(t)].push(i));
+  shown.forEach((t, i) => groups[groupOf(t)].push(i));
   const { long, short, less, between } = groups;
   if (long.length === times.length) return { level, text: 'אותו זמן נסיעה לכולם' };
 
-  /** "מחיפה, מתל אביב ומירושלים": a name two of them share is said once, or with its letter when their trips differ. */
+  /** "מחיפה, מתל אביב ומירושלים": a name two of them share is said once, or with its letter when that wouldn't do. */
   const names = (sides) => {
+    // Their trips differ, or they are all there is to compare.
+    const apart = (i, k) => !sides.includes(k) || (same && sides.every((side) => labels[side] === labels[i]));
     const from = sides.map((i) => {
-      const shared = labels[i] && labels.some((label, k) => label === labels[i] && !sides.includes(k));
+      const shared = labels[i] && labels.some((label, k) => k !== i && label === labels[i] && apart(i, k));
       return fromPoint(labels, i) + (shared ? ` (${SIDE_LETTERS[i]}׳)` : '');
     });
     const each = from.filter((name, k) => from.indexOf(name) === k);
@@ -197,8 +206,8 @@ export function groupFairnessText({ times, pair, diff }, labels = []) {
     text = `אותו זמן ${names(long)}`;
   } else {
     const nobodyElse = !less.length && !between.length;
-    if (nobodyElse && long.length >= MANY_NAMES) return { level, text: `${formatDuration(diff)} פחות ${names(short)} מאשר מכל השאר` };
-    text = `${formatDuration(diff)} יותר ${names(long)} מאשר ${nobodyElse && short.length >= MANY_NAMES ? 'מכל השאר' : names(short)}`;
+    if (nobodyElse && long.length >= MANY_NAMES) return { level, text: `${difference} פחות ${names(short)} מאשר מכל השאר` };
+    text = `${difference} יותר ${names(long)} מאשר ${nobodyElse && short.length >= MANY_NAMES ? 'מכל השאר' : names(short)}`;
   }
   if (less.length) text += less.length > 1 && !between.length ? ', ומהשאר פחות' : `, ו${names(less)} פחות`;
   return { level, text };

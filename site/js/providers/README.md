@@ -87,6 +87,7 @@ provider.expectMap?.()
 ```js
 view.kind                                  // 'google' | 'leaflet'
 view.showSearch({ a, b, route, midpoint, radius })  // route: [{lat,lng}] | null
+                                           // group: also points, and cutOff when there's no middle
 view.showPlaces(places, { numbering, onSelect })    // numbering: Map(placeId -> n)
 view.highlight(placeId, { focus })   // focus: zoom in on the place
 view.showAll()                       // zoom out to the whole search

@@ -2721,12 +2721,12 @@ test('more starting points: an empty one is pointed out; filled in, the group se
   await page.locator('#submit').click();
   await page.locator('#place-list .place-card').first().waitFor({ timeout: 20000 });
   // Haifa and Be'er Sheva are farthest apart: their middle comes from the road between
-  // them (with the driving times along it). Everyone is timed to it, and Tel Aviv gets
-  // there sooner; then everyone is timed to the places.
+  // them, with their driving times along it. Tel Aviv is timed to it, and gets there
+  // sooner; then everyone is timed to the places.
   assert.equal(osmLog.osrmRoute.length, 1);
   assert.equal(osmLog.osrmTable.length, 2);
   const coords = (i) => osmLog.osrmTable[i].split('/').pop().split(';').length;
-  assert.equal(coords(0), 3 + 1);
+  assert.equal(coords(0), 1 + 1);
 
   const url = await sharedLink(page);
   assert.equal(url.searchParams.get('a'), 'חיפה');
@@ -2802,6 +2802,9 @@ test('more starting points: someone with no road to the others is named, and no 
   await empty.waitFor({ timeout: 20000 });
   assert.match(await empty.textContent(), /לא מצאנו דרך מלרנקה לשאר נקודות היציאה/);
   assert.equal(osmLog.overpass.length, 0);
+  // Everyone on the map, and no middle: there isn't one.
+  await page.locator('#map .pin-extra').first().waitFor({ timeout: 20000 });
+  assert.equal(await page.locator('#map .pin-mid').count(), 0);
   await shot(page, 'group-no-road-phone');
   assert.deepEqual(errors, []);
   await context.close();
@@ -2959,8 +2962,8 @@ test('Google mode, more starting points: one route, few matrix requests, a Googl
   await page.locator('#map .fake-marker .pin-extra').first().waitFor({ timeout: 20000 });
   const matrices = (await page.evaluate(() => window.__fakeGoogleCalls)).filter((c) => c.startsWith('matrix:'));
   // Haifa and Jerusalem are farthest apart: the road between them gives their middle.
-  // Everyone is timed to it (Tel Aviv gets there sooner), then to the places.
-  assert.equal(matrices[0], 'matrix:DRIVING:3x1');
+  // Tel Aviv is timed to it (and gets there sooner), then everyone to the places.
+  assert.equal(matrices[0], 'matrix:DRIVING:1x1');
   assert.match(matrices[1], /^matrix:DRIVING:3x\d+$/);
   assert.equal(matrices.length, 2);
   assert.equal(osmLog.overpass.length + osmLog.osrmTable.length, 0);

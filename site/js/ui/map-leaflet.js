@@ -269,7 +269,7 @@ export async function createLeafletMap(container, { overview } = {}) {
     kind: 'leaflet',
 
     /** `points`: a group's starting points, in order (two people: `a` and `b`). */
-    showSearch({ a, b, points = [a, b], route, midpoint, radius }) {
+    showSearch({ a, b, points = [a, b], route, midpoint, radius, cutOff }) {
       searchLayer.clearLayers();
       legsLayer.clearLayers();
       routeLines = [];
@@ -287,22 +287,25 @@ export async function createLeafletMap(container, { overview } = {}) {
           return L.polyline(half.map((p) => [p.lat, p.lng]), { color: sideColor, weight: 5, opacity: 0.85 }).addTo(searchLayer);
         });
       }
-      L.circle([midpoint.lat, midpoint.lng], {
-        radius,
-        color,
-        weight: 1.5,
-        dashArray: '6 6',
-        fillColor: color,
-        fillOpacity: 0.06,
-        interactive: false,
-      }).addTo(searchLayer);
-      L.marker([midpoint.lat, midpoint.lng], {
-        icon: L.divIcon({ className: 'pin-icon', html: '<div class="pin pin-mid"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }),
-        title: 'נקודת האמצע',
-        keyboard: false,
-        // Places gather around the middle: its station stays on top of theirs.
-        zIndexOffset: 1000,
-      }).addTo(searchLayer);
+      // No road between them: no middle, and nothing was searched around it.
+      if (!cutOff) {
+        L.circle([midpoint.lat, midpoint.lng], {
+          radius,
+          color,
+          weight: 1.5,
+          dashArray: '6 6',
+          fillColor: color,
+          fillOpacity: 0.06,
+          interactive: false,
+        }).addTo(searchLayer);
+        L.marker([midpoint.lat, midpoint.lng], {
+          icon: L.divIcon({ className: 'pin-icon', html: '<div class="pin pin-mid"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }),
+          title: 'נקודת האמצע',
+          keyboard: false,
+          // Places gather around the middle: its station stays on top of theirs.
+          zIndexOffset: 1000,
+        }).addTo(searchLayer);
+      }
       points.forEach((p, i) => {
         L.marker([p.lat, p.lng], { icon: pinIcon(L, `pin-${sideKind(i)}`, LETTERS[i]), title: p.label }).addTo(searchLayer);
       });

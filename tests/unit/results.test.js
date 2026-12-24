@@ -25,7 +25,7 @@ test('"less" is only said of those who travel less than both', () => {
   assert.equal(text([60, 60, 40, 40, 20], FIVE), 'אותו זמן מחיפה ומתל אביב, ומהשאר פחות');
   // As short as the shorter one: named with it.
   assert.equal(text([60, 40, 40], THREE), '20 דק׳ יותר מירושלים מאשר מירוחם ומנטע');
-  assert.equal(text([60, 40, 40.5, 20], FIVE), '20 דק׳ יותר מחיפה מאשר מתל אביב ומירושלים, ומבאר שבע פחות');
+  assert.equal(text([60, 40, 40.2, 20], FIVE), '20 דק׳ יותר מחיפה מאשר מתל אביב ומירושלים, ומבאר שבע פחות');
   // In between: nothing is said of them.
   assert.equal(text([60, 40, 55], THREE), '20 דק׳ יותר מירושלים מאשר מירוחם');
   assert.equal(text([60, 40, 50, 20], FIVE), '20 דק׳ יותר מחיפה מאשר מתל אביב, ומבאר שבע פחות');
@@ -57,26 +57,50 @@ test('many together: "everyone else" rather than a list of addresses', () => {
   assert.equal(text([24, 24, 20], THREE, [0, 2]), '4 דק׳ יותר מירושלים ומירוחם מאשר מנטע');
 });
 
+test('two of one name who are all there is to compare: by their letters', () => {
+  // E.g. two "my location"s passed on: the farthest two, from different places.
+  const shared = ['נקודת יציאה ששותפה', 'נקודת יציאה ששותפה', 'נטע'];
+  assert.equal(text([38, 38, 26], shared), 'אותו זמן מנקודת יציאה ששותפה (א׳) ומנקודת יציאה ששותפה (ב׳), ומנטע פחות');
+});
+
+test('an address says its town without its own comma', () => {
+  const addresses = ['דרך השלום 12, באר שבע', 'שדרות הנשיא 101, חיפה', '32.1,34.8'];
+  assert.equal(text([60, 60, 20], addresses), 'אותו זמן מדרך השלום 12 באר שבע ומשדרות הנשיא 101 חיפה, ומ32.1,34.8 פחות');
+});
+
 test('someone other than the farthest two may travel longest', () => {
   assert.equal(text([40, 58, 60], THREE), '20 דק׳ יותר מנטע מאשר מירושלים');
   assert.equal(text([40, 30, 60], THREE), '30 דק׳ יותר מנטע מאשר מירוחם');
 });
 
-/** Every sentence, checked against the times it's about. */
-test('what the line says is true of everyone it names', () => {
-  const minutes = [20, 40, 40.5, 41.2, 50, 60];
+/** Every sentence, checked against the minutes shown beside it. */
+test('what the line says is true of everyone it names, by the minutes the card shows', () => {
+  const minutes = [20, 39.6, 40, 40.5, 41.4, 42, 60, 61];
   const pairs = [[0, 1], [0, 2], [1, 2], [2, 3]];
+  const names = FIVE.slice(0, 4);
   for (let n = 0; n < minutes.length ** 4; n++) {
     const times = [0, 1, 2, 3].map((k) => minutes[Math.floor(n / minutes.length ** k) % minutes.length]);
+    const shown = times.map(Math.round);
     for (const pair of pairs) {
-      const line = text(times, FIVE.slice(0, 4), pair);
-      const at = (part) => times.filter((_, i) => part.includes(`מ${FIVE[i]}`));
-      const about = `${times} ${pair}: ${line}`;
-      const [main, less] = line.split(/, ו(?=[^,]*פחות$)|, רק /);
-      const named = at(main);
-      if (less) assert.ok(Math.max(...(less === 'מהשאר פחות' ? times.filter((t) => !named.includes(t)) : at(less))) < Math.min(...(named.length ? named : times.filter((t) => !at(less).includes(t)))), about);
-      const [more, fewer] = main.split(' מאשר ');
-      if (fewer && fewer !== 'מכל השאר' && / יותר /.test(more)) assert.ok(Math.min(...at(more)) > Math.max(...at(fewer)), about);
+      const line = text(times, names, pair);
+      const about = `${shown} ${pair}: ${line}`;
+      const [main, less = ''] = line.split(/, ו(?=[^,]*פחות$)|, רק /);
+      const at = (part) => shown.filter((_, i) => part.includes(`מ${names[i]}`));
+      // Whoever isn't named: "כולם", "השאר".
+      const others = (part) => shown.filter((_, i) => !part.includes(`מ${names[i]}`));
+      const fewer = less.startsWith('מהשאר') ? others(main) : at(less);
+      const same = /^אותו זמן/.test(main) && (/כולם/.test(main) ? others(less) : at(main));
+      if (same) {
+        assert.ok(Math.max(...same) - Math.min(...same) <= 1, about);
+        if (fewer.length) assert.ok(Math.max(...fewer) < Math.min(...same), about);
+        continue;
+      }
+      const [first, second] = main.split(' מאשר ');
+      const than = second === 'מכל השאר' ? others(first) : at(second);
+      const [long, short] = / יותר /.test(first) ? [at(first), than] : [than, at(first)];
+      const difference = Number(first.match(/^\d+/)[0]);
+      for (const l of long) for (const t of short) assert.equal(l - t, difference, about);
+      if (fewer.length) assert.ok(Math.max(...fewer) < Math.min(...short), about);
     }
   }
 });

@@ -209,8 +209,9 @@ test('a pair close together and one far away meet about halfway, not at the aver
 test('one person between the others: the middle does not move to where everyone travels further', async () => {
   // Tel Aviv between Haifa and Be'er Sheva: away from the circle's centre, Tel Aviv's
   // trip grows faster than the others', which a "smaller gap" measure would reward.
+  // (With no road between those two, so the area is searched.)
   const points = [HAIFA, TLV, BEER_SHEVA];
-  const result = await findGroupMiddle({ ...baseQuery, points }, fakeProvider());
+  const result = await findGroupMiddle({ ...baseQuery, points }, fakeProvider({ road: 'none' }));
   const { center } = enclosingCircle(points);
   const toMiddle = points.map((p) => haversine(p, result.midpoint));
   const toCentre = points.map((p) => haversine(p, center));
@@ -239,7 +240,7 @@ test('three about as far apart: two of them\'s middle leaves the third further, 
   assert.deepEqual(
     provider.calls.travelTimes.map((c) => [c.origins, c.destinations, c.mode]),
     [
-      [3, 1, 'car'], // everyone to the middle of two of them: the third travels longer
+      [1, 1, 'car'], // the third to the middle of the other two (their times are the road's): longer
       [3, 7, 'car'], // the centre and the first ring
       [3, 6, 'car'], // the tighter ring
       [3, 10, 'car'], // the places
@@ -264,11 +265,11 @@ test('the two farthest apart meet halfway in time, and someone nearer just trave
     assert.ok(result.balance.reliable);
     assert.ok(Math.abs(result.balance.time - toJerusalem / 20) < 30);
     assert.equal(provider.calls.route, 1);
-    // No search of the area: everyone to that middle, then to the places. The times
-    // along the road come with it; without them, those two are timed to 8 points on it.
+    // No search of the area: to that middle, then to the places. Those two's times along
+    // the road come with it; without them, they are timed to 8 points on it, and to the middle.
     assert.deepEqual(
       provider.calls.travelTimes.map((c) => [c.origins, c.destinations]),
-      [...(road === 'timed' ? [] : [[2, 8]]), [3, 1], [3, 10]],
+      road === 'timed' ? [[1, 1], [3, 10]] : [[2, 8], [3, 1], [3, 10]],
     );
     const [j, y, k] = result.places[0].times;
     assert.ok(Math.abs(j - y) < 10 * 60, `${j} vs ${y}`);
@@ -277,13 +278,35 @@ test('the two farthest apart meet halfway in time, and someone nearer just trave
 });
 
 test('the farthest two\'s middle isn\'t the group\'s when they don\'t travel about the same to it', async () => {
-  // The road's own times are wrong for Jerusalem, which takes twice as long by the table.
-  const provider = fakeProvider({ speeds: new Map([[key(JERUSALEM), 10]]) });
-  const result = await findGroupMiddle({ ...baseQuery, points: PAIR_AND_ONE }, provider);
-  assert.ok(provider.calls.travelTimes.some((c) => c.destinations === 7));
+  // The middle of their road is well beyond the line, and the last point inside it is
+  // much nearer one of them.
   const middle = { lat: (JERUSALEM.lat + YERUHAM.lat) / 2, lng: (JERUSALEM.lng + YERUHAM.lng) / 2 };
-  const longest = (at) => Math.max(...PAIR_AND_ONE.map((p, i) => haversine(at, p) / (i ? 20 : 10)));
-  assert.ok(longest(result.midpoint) < longest(middle) - 60);
+  const avoidAreas = squareAround(middle, 12000);
+  const provider = fakeProvider();
+  const result = await findGroupMiddle({ ...baseQuery, points: PAIR_AND_ONE, avoidAreas }, provider);
+  // Points in the area were timed (those inside the line) before the 10 places.
+  assert.ok(provider.calls.travelTimes.length > 2, JSON.stringify(provider.calls.travelTimes));
+  assert.ok(!beyondGreenLine(avoidAreas, result.midpoint));
+  const [toJerusalem, toYeruham] = PAIR_AND_ONE.map((p) => haversine(result.midpoint, p) / 20);
+  assert.ok(Math.abs(toJerusalem - toYeruham) < 8 * 60, `${toJerusalem} vs ${toYeruham}`);
+});
+
+test('a divided road: the time to its middle is the road\'s, not that of turning back at the next interchange', async () => {
+  // Yeruham's couple comes from the other side: by the table, 9 more minutes to that very point.
+  const points = [...PAIR_AND_ONE, { ...YERUHAM }];
+  const base = fakeProvider();
+  const provider = {
+    ...base,
+    async travelTimes(origins, destinations, mode) {
+      const rows = await base.travelTimes(origins, destinations, mode);
+      return rows.map((row, k) => row.map((t) => (destinations.length === 1 && key(origins[k]) === key(YERUHAM) ? t + 540 : t)));
+    },
+  };
+  const result = await findGroupMiddle({ ...baseQuery, points }, provider);
+  const plain = await findGroupMiddle({ ...baseQuery, points }, fakeProvider());
+  assert.ok(metersApart(result, plain) < 1);
+  assert.ok(Math.abs(result.balance.time - haversine(JERUSALEM, YERUHAM) / 40) < 5, `${result.balance.time}`);
+  assert.ok(base.calls.travelTimes.every((c) => c.destinations !== 7));
 });
 
 test('no road between the farthest two, or no route server: the area is searched', async () => {
@@ -442,27 +465,75 @@ test('a bus that got somewhere already is still a bus, when it reaches nothing o
 });
 
 test('a time already known is never asked for again', async () => {
-  for (const change of [{}, { transitWorks: false }, { transitThrows: 2 }, { transitThrows: 4 }, { road: 'untimed' }, { road: 'untimed', transitWorks: false }]) {
+  // Places that stay where they are, on a grid around the area, whatever is searched.
+  const grid = [];
+  for (let lat = 31; lat < 33; lat += 0.05) for (let lng = 34.5; lng < 35.6; lng += 0.05) grid.push({ lat, lng });
+  const cafes = grid.map((p, i) => ({ id: `cafe-${i}`, name: `cafe ${i}`, category: 'cafe', source: 'fake', ...p }));
+  const noBusToPlaces = (row, dests) => (dests[0].id ? toNowhere(row) : row);
+  for (const change of [{}, { transitWorks: false }, { transitThrows: 2 }, { transitThrows: 3 }, { road: 'untimed' }, { road: 'none', transitThrows: 2 }, { noBusToPlaces }]) {
     for (const points of [PAIR_AND_ONE, TRIANGLE]) {
-      const base = fakeProvider({ transitSpeed: 10, ...change });
-      const asked = new Set();
-      const provider = {
-        ...base,
-        async travelTimes(origins, destinations, mode) {
-          const rows = await base.travelTimes(origins, destinations, mode);
-          for (const o of origins) {
-            for (const d of destinations) {
-              const one = `${mode} ${key(o)} ${key(d)}`;
-              assert.ok(!asked.has(one), `${JSON.stringify(change)}: ${one}`);
-              asked.add(one);
+      for (const modes of [['transit', 'car', 'car'], ['transit', 'transit', 'car']]) {
+        const about = `${JSON.stringify(change)} ${modes}`;
+        const fake = fakeProvider({ transitSpeed: 10, ...change });
+        const base = change.noBusToPlaces ? withTransit(fake, noBusToPlaces) : fake;
+        const asked = new Set();
+        const provider = {
+          ...base,
+          searchPlaces: async (center, radius) => cafes.filter((p) => haversine(center, p) < radius),
+          async travelTimes(origins, destinations, mode) {
+            for (const o of origins) {
+              for (const d of destinations) {
+                const one = `${mode} ${key(o)} ${key(d)}`;
+                assert.ok(!asked.has(one), `${about}: ${one}`);
+                asked.add(one);
+              }
             }
-          }
-          return rows;
-        },
-      };
-      await findGroupMiddle({ ...baseQuery, points, categories: ['cafe'], modes: ['transit', 'transit', 'car'] }, provider);
-      assert.ok(base.calls.route <= 2);
+            return base.travelTimes(origins, destinations, mode);
+          },
+        };
+        const result = await findGroupMiddle({ ...baseQuery, points, categories: ['cafe'], modes }, provider);
+        assert.ok(result.places.length > 0, about);
+      }
     }
+  }
+});
+
+test('two from one address by bus, and it can\'t be had: both drive, and their road is asked for once', async () => {
+  const points = [TLV, BEER_SHEVA, { ...TLV }];
+  const modes = ['transit', 'car', 'transit'];
+  const drivers = await findGroupMiddle({ ...baseQuery, points }, fakeProvider());
+  const base = fakeProvider();
+  let failed = false;
+  const once = {
+    ...base,
+    async travelTimes(origins, destinations, mode) {
+      if (mode === 'transit' && !failed) {
+        failed = true;
+        throw new ProviderRequestError('transit server down');
+      }
+      return base.travelTimes(origins, destinations, mode);
+    },
+  };
+  for (const [provider, notice] of [[once, 'transit-error'], [fakeProvider({ transitWorks: false }), 'transit-no-service']]) {
+    const result = await findGroupMiddle({ ...baseQuery, points, modes }, provider);
+    assert.deepEqual(result.modes, ['car', 'car', 'car']);
+    assert.deepEqual(result.notices, [notice]);
+    assert.ok(metersApart(result, drivers) < 1);
+    assert.equal(provider.calls.route, 1);
+  }
+  // Of a couple, one by bus and one by car: the same road, whichever of them is the farther.
+  const shabbat = fakeProvider({ transitWorks: false });
+  await findGroupMiddle({ ...baseQuery, points: [TLV, { ...TLV }, BEER_SHEVA], modes: ['car', 'transit', 'car'] }, shabbat);
+  assert.equal(shabbat.calls.route, 1);
+});
+
+test('transit that fails outright is asked once: nobody waits for it again', async () => {
+  // (The free server can take most of a minute to fail.)
+  for (const from of [1, 2, 3]) {
+    const provider = fakeProvider({ transitThrows: from });
+    const result = await findGroupMiddle({ ...baseQuery, modes: ['transit', 'transit', 'transit'] }, provider);
+    assert.deepEqual(result.modes, ['car', 'car', 'car']);
+    assert.equal(provider.calls.travelTimes.filter((c) => c.mode === 'transit').length, from);
   }
 });
 
@@ -550,7 +621,9 @@ test('people starting from the same place are timed once, and each gets the time
   const provider = fakeProvider();
   const twin = { ...TRIANGLE[0], label: 'עוד מאותו מקום' };
   const result = await findGroupMiddle({ ...baseQuery, points: [...TRIANGLE, twin], modes: ['transit', 'car', 'car', 'transit'] }, provider);
-  assert.ok(provider.calls.travelTimes.every((c) => c.origins === (c.mode === 'transit' ? 1 : 2)), JSON.stringify(provider.calls.travelTimes));
+  // (One driver's time to the road's middle comes with the road.)
+  const drivers = (c) => (c.destinations === 1 ? 1 : 2);
+  assert.ok(provider.calls.travelTimes.every((c) => c.origins === (c.mode === 'transit' ? 1 : drivers(c))), JSON.stringify(provider.calls.travelTimes));
   assert.ok(result.places.length > 0);
   for (const p of result.places) assert.equal(p.times[3], p.times[0]);
 });
@@ -604,12 +677,12 @@ test('nowhere everyone can reach: the plain centre, marked unreliable', async ()
 
 test('someone cut off from everywhere the others reach: no place search is paid for', async () => {
   // No place could have that side's time, so widening step by step would only spend quota.
-  const provider = fakeProvider({ unreachableFrom: TRIANGLE[1] });
+  const provider = fakeProvider({ road: 'none', unreachableFrom: TRIANGLE[1] });
   const result = await findGroupMiddle(baseQuery, provider);
   assert.deepEqual(result.places, []);
   assert.equal(result.balance.reliable, false);
   assert.equal(provider.calls.searchPlaces.length, 0);
-  assert.deepEqual(provider.calls.travelTimes.map((c) => c.destinations), [1, 7]);
+  assert.deepEqual(provider.calls.travelTimes.map((c) => c.destinations), [7]);
   assert.ok(!result.notices.includes('widened'));
   // And who it is, for the page to say.
   assert.deepEqual(result.cutOff, [1]);
@@ -726,9 +799,9 @@ test('everyone by transit, which gives out after the first ring: its points at s
 });
 
 test('Green Line filter: a point whose road is beyond the line is not a middle', async () => {
-  // The centre is inside the line, but the nearest road to it is 3 km east, beyond it.
-  const road = offsetMeters(CENTRE, 3000, 0);
-  const areas = squareAround(road, 1000);
+  // The centre is inside the line, but the nearest road to it is 1 km east, beyond it.
+  const road = offsetMeters(CENTRE, 1000, 0);
+  const areas = squareAround(road, 900);
   const base = fakeProvider();
   const provider = {
     ...base,
