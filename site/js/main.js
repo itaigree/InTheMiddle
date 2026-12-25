@@ -142,6 +142,8 @@ let shownProvider = null;
 let shownNeedsRedo = false;
 /** The search whose results are on screen, with resolved coordinates, for sharing. */
 let lastQuery = null;
+/** …as this tab's history keeps it (see `entry`), for a reload to show it again. */
+let shownSearch = null;
 /** An OpenStreetMap provider, to show stored results on its map (made when first needed). */
 let snapshotProvider = null;
 /** Attribution line under autocomplete suggestions, for the provider that served them. */
@@ -335,7 +337,8 @@ function priorityChanged() {
   lastResult.priority = priority;
   lastResult.places = rerankPlaces(lastResult.places, { preferOpen: !lastResult.departure, priority });
   // Not over shared results: a reload shows those again, it doesn't search.
-  if (!lastResult.sharedAt) history.replaceState({ search: searchLink(lastQuery, { own: true }) }, '');
+  if (!lastResult.sharedAt) shownSearch = searchLink(lastQuery, { own: true });
+  setEntry({ search: shownSearch, place: null, shared: false });
   renderSummary($('results-summary'), lastResult);
   slideIntoNewOrder($('place-list'), renderList);
 }
@@ -831,10 +834,10 @@ function setBusy(busy, { background = false, label = 'מחפשים…' } = {}) {
 
 /**
  * Run a search from the form, or re-run `request` (an earlier one) after the
- * provider changed. `pick`: the id of a place to open the results on (a shared place link);
- * `notices`: more notices to show with the results.
+ * provider changed. `restore`: the search of a link, or of this tab's entry before a
+ * reload, shown as that entry says; `notices`: more notices to show with the results.
  */
-async function runSearch({ request = null, redo = false, background = false, pick = null, notices = [] } = {}) {
+async function runSearch({ request = null, redo = false, background = false, restore = false, notices = [] } = {}) {
   if (!request) {
     const problems = validateForm();
     if (problems.length) {
@@ -957,7 +960,7 @@ async function runSearch({ request = null, redo = false, background = false, pic
     // its error screen late): its results would sit on a broken map, so redo it.
     // (A block recorded by another tab doesn't make this tab's results wrong.)
     if (result.provider.id === 'google' && googleFailures !== failuresBefore && !redo) {
-      return await runSearch({ request, redo: true, background, pick, notices });
+      return await runSearch({ request, redo: true, background, restore, notices });
     }
     if (request.departurePast) result.res.notices.unshift('departure-past');
     result.res.notices.unshift(...notices);
@@ -980,11 +983,10 @@ async function runSearch({ request = null, redo = false, background = false, pic
     lastQuery = result.query;
     shownRequest = request;
     shownNeedsRedo = false;
-    // A reload (or coming back to this page) shows this search again, on the shared
-    // place it opened on if any; the address bar stays as it is.
-    history.replaceState({ search: searchLink(result.query, { own: true, place: pick }) }, '');
+    // A reload (or coming back to this page) shows this search again; the address bar stays as it is.
+    shownSearch = searchLink(result.query, { own: true });
     // A re-run doesn't scroll away from a field the user is typing in, or to an error it leaves on screen.
-    await showResult(result.res, result.provider, { scroll: !(background && (isTypingPoint() || quiet())), status: !quiet(), pick, fold: !background });
+    await showResult(result.res, result.provider, { scroll: !(background && (isTypingPoint() || quiet())), status: !quiet(), fold: !background, restore });
   } catch (err) {
     if (seq !== searchSeq) return;
     console.error(err);
@@ -1071,7 +1073,7 @@ function plainAddress() {
  * Counts visits with Cloudflare Web Analytics: no cookies, nothing stored on the
  * device, nothing about the search. Off until the deploy sets CF_ANALYTICS_TOKEN,
  * and off on http (local runs and the tests). One page view per page load: the
- * app's history.replaceState calls aren't new pages ("spa": false).
+ * app's own history entries aren't new pages ("spa": false).
  */
 function startVisitCount(token) {
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(token || '') || location.protocol !== 'https:') return;
@@ -1193,12 +1195,15 @@ $('show-more').addEventListener('click', () => {
 
 function renderList() {
   showPicked(null);
+  mapZoomedIn = false;
   const places = displayedPlaces();
   const numbering = new Map(places.map((p, i) => [p.id, i + 1]));
   shown = { places, numbering };
   renderFilters($('result-filters'), lastResult.places, activeFilter, (id) => {
     activeFilter = id;
     listExpanded = false;
+    // The place picked goes with the list it was picked in.
+    setEntry({ place: null, shared: false });
     renderList();
   });
   renderPlaces($('place-list'), $('place-card-template'), places, {
@@ -1210,11 +1215,11 @@ function renderList() {
     numbering,
     photoIds,
     showOpenState: !lastResult.departure,
-    onSelect: selectPlace,
+    onSelect: pickPlace,
     onShare: sharePlace,
   });
   updateShowMore(places.length);
-  onMap((map) => map.showPlaces(places, { numbering, onSelect: selectPlace }));
+  onMap((map) => map.showPlaces(places, { numbering, onSelect: pickPlace }));
 }
 
 /**
@@ -1263,17 +1268,114 @@ matchMedia('(min-width: 960px)').addEventListener('change', (e) => {
   if (e.matches && document.body.classList.contains('form-folded')) foldForm(false);
 });
 
-// The trip in the header is the way back to the search form.
+// The trip in the header is the way back to the search form (and Back from there, to the results).
 $('trip').addEventListener('click', () => {
+  if (isFolded()) addEntry({ folded: false });
   foldForm(false);
+  stopLanding();
   window.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 });
 
+// -------------------------------------------------------------- Back button
+
 /**
- * Show a search's results. `pick`: the id of a place to open them on, picked as
- * its sender had it (a shared place link).
+ * What the current entry of this tab's history shows. Back closes what is on top: the
+ * picked place, then (phones) the results that took the form's place. The address stays
+ * the site's own in all of them, and a reload shows the entry it is on. An entry has:
+ * - `search`: the search, as a link's query (fillForm reads it);
+ * - `run`: which search's results these are. After another search, the entries under its
+ *   own still hold the one before;
+ * - `folded`: the results have the form's place (phones);
+ * - `place`: the picked place's id; `shared`: a link brought it, not a tap here;
+ * - `picks`: the entry was added for a picked place, so the next one picked replaces it;
+ * - `depth`: how many entries of this page are under it;
+ * - `y`: where the page was scrolled to when the next entry was added over it.
  */
-async function showResult(result, provider, { scroll = true, status = true, pick = null, fold = true } = {}) {
+let entry = { depth: 0, ...history.state };
+/** The `run` of the results on screen. */
+let shownRun = entry.run;
+// Entries differ in what is on the page (a card, the form), so where to scroll is worked out below.
+history.scrollRestoration = 'manual';
+
+/** Change the current entry. */
+function setEntry(changes) {
+  entry = { ...entry, ...changes };
+  history.replaceState(entry, '');
+}
+
+/** Add an entry over the current one: Back returns to that one, where it is scrolled now. */
+function addEntry(changes) {
+  setEntry({ y: window.scrollY });
+  entry = { ...entry, picks: false, ...changes, depth: entry.depth + 1 };
+  delete entry.y;
+  history.pushState(entry, '');
+}
+
+const isFolded = () => document.body.classList.contains('form-folded');
+const pickedId = () => $('place-list').querySelector('.place-card.is-active')?.dataset.placeId ?? null;
+
+/**
+ * The results of a new search are coming on screen: `folded` if they take the form's
+ * place. `restore`: they are what this entry already stood for.
+ */
+function enterResults({ folded, restore, background }) {
+  if (background) return setEntry({ search: shownSearch, place: null, shared: false });
+  if (restore) {
+    shownRun = entry.run ?? Date.now();
+    return setEntry({ search: shownSearch, run: shownRun, folded });
+  }
+  shownRun = Date.now();
+  const results = { search: shownSearch, run: shownRun, place: null, shared: false };
+  // Searched from the page's first entry: that one is the form, and Back returns to it.
+  // Further on (the form was opened over other results) there is one to return to already.
+  if (folded && !isFolded() && !entry.depth) {
+    setEntry({ ...results, folded: false });
+    addEntry({ folded: true });
+  } else {
+    setEntry({ ...results, folded, picks: false });
+  }
+}
+
+window.addEventListener('popstate', (e) => {
+  const back = (e.state?.depth ?? 0) < entry.depth;
+  entry = { depth: 0, ...e.state };
+  // Results that another search replaced: nothing to return to, go on past them.
+  if (entry.run !== shownRun && entry.depth) {
+    history.go(back ? -entry.depth : 1);
+    return;
+  }
+  // Under those is where the search on screen started from: the form.
+  if (entry.run !== shownRun) setEntry({ folded: false, place: null, shared: false });
+  // (The priority may have changed since the entry was added.)
+  setEntry({ search: shownSearch ?? entry.search, run: shownRun });
+  const before = [isFolded(), pickedId()];
+  if (lastResult) foldForm(Boolean(entry.folded) && isPhone());
+  const place = shown.places.find((p) => p.id === entry.place);
+  if (!place) closePlace();
+  else if (place.id !== before[1]) selectPlace(place, { from: 'link', scroll: !isPhone() });
+  if (before[0] === isFolded() && before[1] === pickedId()) {
+    // The same view (a filter had closed the place, say): a press of Back that does nothing isn't
+    // one. (While a reload's results are on their way there is no view to go by yet.)
+    if (back && entry.depth && (lastResult || !searching)) history.back();
+    return;
+  }
+  stopLanding();
+  if (before[0] && !isFolded()) {
+    window.scrollTo(0, 0);
+    // Focus doesn't stay down in the list: the trip is right before the form's fields.
+    if (document.activeElement?.closest('.results, .picked')) $('trip').focus({ preventScroll: true });
+  } else if (back && entry.y !== undefined) window.scrollTo(0, entry.y);
+  else if (isPhone()) scrollIntoPlace(resultsTop());
+});
+
+/**
+ * Show a search's results. `restore`: as this entry of the tab's history had them (a
+ * link's place picked as its sender had it, the form open or folded).
+ */
+async function showResult(result, provider, { scroll = true, status = true, fold = true, restore = false } = {}) {
+  // After a reload the form stays open over the results, if it was.
+  if (restore && isPhone() && !entry.folded) scroll = false;
+  const pick = restore ? entry.place : null;
   lastResult = result;
   shownProvider = provider;
   activeFilter = 'all';
@@ -1308,7 +1410,7 @@ async function showResult(result, provider, { scroll = true, status = true, pick
       picked = null;
     }
   }
-  if (pick && !picked) notices.push(NOTICE_TEXT['shared-place-missing']);
+  if (pick && !picked && entry.shared) notices.push(NOTICE_TEXT['shared-place-missing']);
   if (!status) {
     // Leave what the status says (an error the user is reading).
   } else if (notices.length === 1) showStatus('info', notices[0]);
@@ -1325,7 +1427,9 @@ async function showResult(result, provider, { scroll = true, status = true, pick
   // phone layout has something to scroll to on the first search.
   document.body.classList.add('has-map');
   // The search the user made (not a re-run they didn't ask for): its results take the form's place.
-  if (scroll && fold && isPhone()) foldForm(true);
+  const folded = scroll && fold && isPhone();
+  enterResults({ folded, restore, background: !fold });
+  if (folded) foldForm(true);
   if (picked) {
     // Picked as from the list: its card marked (under the map on phones) and
     // scrolled to; the map zooms in on it once it's drawn.
@@ -1347,7 +1451,7 @@ async function drawOnMap(result, provider) {
   if (lastResult !== result) return;
   onMap((map) => {
     map.showSearch(result);
-    map.showPlaces(shown.places, { numbering: shown.numbering, onSelect: selectPlace });
+    map.showPlaces(shown.places, { numbering: shown.numbering, onSelect: pickPlace });
     // The place picked before there was a map: from a shared link, or in the list while it loaded.
     const active = $('place-list').querySelector('.place-card.is-active')?.dataset.placeId;
     if (active) map.highlight(active, { focus: true });
@@ -1358,6 +1462,16 @@ const isPhone = () => window.matchMedia('(max-width: 959px)').matches;
 // A touch screen, so typing brings up an on-screen keyboard. A narrow desktop
 // window (snapped, or zoomed in) has the phone layout but a hardware keyboard.
 const hasTouchKeyboard = () => window.matchMedia('(pointer: coarse)').matches;
+
+/** The user picked a place, `from` the 'list' or the 'map'. Back closes it, however many were looked at. */
+function pickPlace(place, { from }) {
+  if (entry.picks) setEntry({ place: place.id });
+  else if (place.id !== pickedId()) addEntry({ place: place.id, shared: false, picks: true });
+  selectPlace(place, { from });
+}
+
+/** The map is zoomed in on a place picked (not on the map itself). */
+let mapZoomedIn = false;
 
 /**
  * `from`: 'list', 'map', or 'link' (a shared place, picked for the recipient as
@@ -1375,8 +1489,26 @@ function selectPlace(place, { from, scroll = true }) {
   // up under the map, so the map and its links (Waze etc.) are on screen together.
   // Before the map zooms in: the map may get shorter to make room for the card.
   if (phone) showPicked(place);
+  if (from !== 'map') mapZoomedIn = true;
   onMap((map) => map.highlight(place.id, { focus: from !== 'map' }));
   if (phone && scroll && from !== 'map') scrollIntoPlace(resultsTop());
+}
+
+/** Put the picked place away: its card, and on the map its pin and (if it was zoomed in on) the zoom. */
+function closePlace() {
+  const list = $('place-list');
+  const card = list.querySelector('.place-card.is-active');
+  if (!card) return;
+  // Focus on one of its links goes back to its row.
+  const focused = document.activeElement?.closest('#picked, .place-card.is-active');
+  setActiveCard(list, null);
+  showPicked(null);
+  onMap((map) => {
+    if (mapZoomedIn) map.showPlaces(shown.places, { numbering: shown.numbering, onSelect: pickPlace });
+    else map.highlight(null);
+  });
+  mapZoomedIn = false;
+  if (focused) card.querySelector('.place-main').focus({ preventScroll: true });
 }
 
 /** Where the results begin on a phone: the map (the list and its chips come under it). */
@@ -1390,6 +1522,7 @@ function resultsTop() {
  * short, go there directly.
  */
 function scrollIntoPlace(target) {
+  stopLanding();
   if (!target) return;
   target.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const margin = parseFloat(getComputedStyle(target).scrollMarginTop) || 0;
@@ -1399,8 +1532,12 @@ function scrollIntoPlace(target) {
   // Not AbortSignal.timeout(): browsers without it (Safari 15, old WebViews) would
   // throw here, and the search would end in an error with its results half shown.
   window.addEventListener('scrollend', landed, { once: true });
-  setTimeout(() => window.removeEventListener('scrollend', landed), 1500);
+  stopLanding = () => window.removeEventListener('scrollend', landed);
+  setTimeout(stopLanding, 1500);
 }
+
+/** The page is about to scroll somewhere else: scrollIntoPlace doesn't bring it back. */
+let stopLanding = () => {};
 
 /** A copy of the place's card under the map (phones), or none. */
 function showPicked(place) {
@@ -1663,7 +1800,7 @@ function fetchSnapshot(id) {
  * and put their search in the form. If they're gone (or out of reach), an older
  * link that also carries the search runs it; a short one says so.
  */
-async function openSnapshot(id, { pick = null, canSearch = false, notices = [] } = {}) {
+async function openSnapshot(id, { canSearch = false, notices = [] } = {}) {
   const seq = ++searchSeq;
   setBusy(true, { label: 'טוענים את התוצאות…' });
   showStatus('progress', 'פותחים את התוצאות ששותפו…');
@@ -1698,7 +1835,7 @@ async function openSnapshot(id, { pick = null, canSearch = false, notices = [] }
   setBusy(false);
   if (!opened) {
     if (canSearch) {
-      runSearch({ pick, notices: ['snapshot-missing', ...notices] });
+      runSearch({ restore: true, notices: ['snapshot-missing', ...notices] });
     } else {
       showStatus('error', gone ? SNAPSHOT_GONE_TEXT : SNAPSHOT_UNREACHABLE_TEXT);
       revealStatus();
@@ -1715,8 +1852,8 @@ async function openSnapshot(id, { pick = null, canSearch = false, notices = [] }
   shownRequest = null;
   shownNeedsRedo = false;
   // A reload shows them again.
-  history.replaceState({ search: snapshotLink(id, { own: true, place: pick }) }, '');
-  await showResult(result, snapshotProvider, { pick });
+  shownSearch = snapshotLink(id, { own: true });
+  await showResult(result, snapshotProvider, { restore: true });
 }
 
 async function sharePlace(place) {
@@ -1888,12 +2025,21 @@ function init() {
   // A shared link: show its results right away, on the place it shared if any. (Not
   // inside a frame, where another site could run billed searches on visitors' behalf.)
   const canSearch = Boolean(state.a && state.b);
+  if (canSearch || state.snapshot) {
+    // Its results are what this entry of the history shows (after a reload: whatever it showed).
+    if (linkSearch !== null) entry = { depth: 0, search: linkSearch };
+    setEntry({
+      folded: entry.folded ?? true,
+      place: entry.place ?? state.place,
+      shared: entry.shared ?? Boolean(state.place),
+    });
+  }
   const notices = state.badDeparture ? ['departure-invalid'] : [];
   if (state.snapshot && shareStore && !isFramed()) {
     // Stored results (a short link has only them; an older link has its search too).
-    openSnapshot(state.snapshot, { pick: state.place, canSearch, notices });
+    openSnapshot(state.snapshot, { canSearch, notices });
   } else if (canSearch && !isFramed()) {
-    runSearch({ pick: state.place, notices: state.snapshot ? ['snapshot-missing', ...notices] : notices });
+    runSearch({ restore: true, notices: state.snapshot ? ['snapshot-missing', ...notices] : notices });
   } else {
     // A short link, and no share service to ask for its results.
     if (state.snapshot && !shareStore && !canSearch) showStatus('error', SNAPSHOT_UNREACHABLE_TEXT);

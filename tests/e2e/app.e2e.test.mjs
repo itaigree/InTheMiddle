@@ -1991,6 +1991,220 @@ test('phones, free mode: after a search the form folds away and the results star
   await context.close();
 });
 
+/** What the page shows, as Back changes it: the form or the trip over it, the place picked, and the address. */
+const view = (page) =>
+  page.evaluate(() => ({
+    form: document.querySelector('#search-form').checkVisibility(),
+    place: document.querySelector('#place-list .is-active .place-name')?.textContent ?? null,
+    card: document.querySelector('#picked').checkVisibility(),
+    search: location.search,
+  }));
+const RESULTS = { form: false, place: null, card: false, search: '' };
+const FORM = { ...RESULTS, form: true };
+const placeView = (place) => ({ ...RESULTS, place, card: true });
+
+/** Wait for the page to show `expected` (a press of Back may go past an entry or two). */
+async function shows(page, expected) {
+  let now;
+  for (let i = 0; i < 40; i++) {
+    now = await view(page);
+    if (JSON.stringify(now) === JSON.stringify(expected)) break;
+    await page.waitForTimeout(50);
+  }
+  // …and stay so.
+  await page.waitForTimeout(150);
+  assert.deepEqual(await view(page), expected, `shown: ${JSON.stringify(now)}`);
+}
+
+async function phoneResults() {
+  const app = await openApp({ viewport: { width: 390, height: 700 } });
+  await pickSuggestion(app.page, 'a', 'חיפה');
+  await pickSuggestion(app.page, 'b', 'תל אביב');
+  await search(app.page);
+  await shows(app.page, RESULTS);
+  return app;
+}
+const listedPlace = (page, i) => page.locator('#place-list .place-card').nth(i);
+const listedName = (page, i) => listedPlace(page, i).locator('.place-name').textContent();
+
+test('phones: Back closes the picked place where it was picked, then brings the form back, and only then leaves', async () => {
+  const { page, context, errors } = await phoneResults();
+  const [sixth, eighth] = [await listedName(page, 5), await listedName(page, 7)];
+  await listedPlace(page, 5).scrollIntoViewIfNeeded();
+  await page.waitForTimeout(200);
+  const y = await page.evaluate(() => window.scrollY);
+  assert.ok(y > 300, `scrolled down the list (${y})`);
+  await listedPlace(page, 5).locator('.place-main').click();
+  await shows(page, placeView(sixth));
+  await page.waitForFunction(() => window.scrollY < 100); // up to the map
+  // Another place takes its turn: one press of Back closes them both.
+  await listedPlace(page, 7).locator('.place-main').click();
+  await shows(page, placeView(eighth));
+  // Focus on a link of the card doesn't get lost with it.
+  await page.locator('#picked .waze').focus();
+  await page.goBack();
+  await shows(page, RESULTS);
+  const back = await page.evaluate(() => window.scrollY);
+  assert.ok(Math.abs(back - (await page.evaluate(() => history.state.y))) <= 1 && back > 300, `back in the list (${back})`);
+  assert.equal(await page.evaluate(() => document.activeElement.closest('.place-card')?.querySelector('.place-name').textContent), eighth);
+  assert.equal(await page.locator('.map-wrap').evaluate((el) => el.style.height), '');
+  // The map too: nothing picked on it, no name bubble.
+  assert.equal(await page.locator('#map .pin-place.is-active').count(), 0);
+  await page.waitForFunction(() => !document.querySelector('#map .leaflet-popup'));
+  // Forward opens it again.
+  await page.goForward();
+  await shows(page, placeView(eighth));
+  await page.goBack();
+  await shows(page, RESULTS);
+  await page.goBack();
+  await shows(page, FORM);
+  assert.equal(await page.locator('#input-a').inputValue(), 'חיפה');
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'trip');
+  await page.goBack();
+  assert.equal(page.url(), 'about:blank');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('phones: Back from the form opened over the results returns to them; after another search it takes one press to the form', async () => {
+  const { page, context, errors } = await phoneResults();
+  await page.locator('#trip').click();
+  await shows(page, FORM);
+  await page.goBack();
+  await shows(page, RESULTS);
+  // The same with a place picked.
+  const third = await listedName(page, 2);
+  await listedPlace(page, 2).locator('.place-main').click();
+  await page.locator('#trip').click();
+  await shows(page, { ...placeView(third), form: true });
+  await page.goBack();
+  await shows(page, placeView(third));
+  // Another search from there: its results replace these.
+  await page.locator('#trip').click();
+  await pickSuggestion(page, 'b', 'ירושלים');
+  await page.locator('#submit').click();
+  await page.locator('#trip-b', { hasText: 'ירושלים' }).waitFor({ state: 'attached', timeout: 20000 });
+  await shows(page, RESULTS);
+  await page.goBack();
+  await shows(page, FORM);
+  assert.equal(await page.locator('#input-b').inputValue(), 'ירושלים');
+  await page.goForward();
+  await shows(page, RESULTS);
+  assert.equal(await page.locator('#trip-b').textContent(), 'ירושלים');
+  await page.goBack();
+  await shows(page, FORM);
+  await page.goBack();
+  assert.equal(page.url(), 'about:blank');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('phones: a place closed by a filter or by another order leaves no press of Back that does nothing', async () => {
+  const { page, context, errors } = await phoneResults();
+  await listedPlace(page, 2).locator('.place-main').click();
+  await page.locator('#result-filters .filter-chip', { hasText: 'פארקים' }).click();
+  await shows(page, RESULTS);
+  const second = await listedName(page, 1);
+  await listedPlace(page, 1).locator('.place-main').click();
+  await shows(page, placeView(second));
+  await page.locator('#result-filters .filter-chip').first().click();
+  await shows(page, RESULTS);
+  await page.goBack();
+  await shows(page, FORM);
+  // The order chosen meanwhile holds in the entries under it: a reload there keeps it.
+  await page.goForward();
+  await shows(page, RESULTS);
+  await listedPlace(page, 2).locator('.place-main').click();
+  await page.locator('input[name="priority"][value="gap"]').evaluate((radio) => radio.click());
+  await shows(page, RESULTS);
+  await page.goBack();
+  await shows(page, FORM);
+  await page.reload();
+  await listedPlace(page, 0).waitFor({ timeout: 20000 });
+  assert.equal(await page.locator('input[name="priority"]:checked').inputValue(), 'gap');
+  // It was the form that was on screen, over the results: so it is after the reload.
+  await shows(page, FORM);
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('phones: a reload comes back to the picked place, and Back goes on from there', async () => {
+  const { page, context, errors } = await phoneResults();
+  const fifth = await listedName(page, 4);
+  await listedPlace(page, 4).locator('.place-main').click();
+  await shows(page, placeView(fifth));
+  await page.reload();
+  await listedPlace(page, 0).waitFor({ timeout: 20000 });
+  await shows(page, placeView(fifth));
+  // It is the user's own pick, not one a link brought: no notices.
+  assert.equal(await page.locator('#status').isVisible(), false);
+  await page.goBack();
+  await shows(page, RESULTS);
+  await page.reload();
+  await listedPlace(page, 0).waitFor({ timeout: 20000 });
+  await shows(page, RESULTS);
+  await page.goBack();
+  await shows(page, FORM);
+  await page.goBack();
+  assert.equal(page.url(), 'about:blank');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('phones: a shared place is where its link opens: Back returns to it from another place, and leaves from it', async () => {
+  const sender = await phoneResults();
+  const fifth = await listedName(sender.page, 4);
+  const query = new URL((await sharedPlace(sender.page, listedPlace(sender.page, 4))).url).search;
+  await sender.context.close();
+
+  const { page, context, errors } = await openApp({ viewport: { width: 390, height: 700 }, query });
+  await listedPlace(page, 0).waitFor({ timeout: 20000 });
+  await shows(page, placeView(fifth));
+  assert.equal(await page.evaluate(() => history.length), 2, 'no entry of the app under it');
+  const second = await listedName(page, 1);
+  await listedPlace(page, 1).locator('.place-main').click();
+  await shows(page, placeView(second));
+  await page.goBack();
+  await shows(page, placeView(fifth));
+  await page.locator('#trip').click();
+  await page.locator('#submit').click();
+  await shows(page, RESULTS);
+  await page.goBack();
+  await shows(page, FORM);
+  await page.goBack();
+  assert.equal(page.url(), 'about:blank');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('wide screens: Back closes the picked place; the form is beside the results, so they add no entry', async () => {
+  for (const key of ['', 'test-key']) {
+    const { page, context, errors } = await openApp({ key, google: key ? {} : null });
+    await pickSuggestion(page, 'a', 'חיפה');
+    await pickSuggestion(page, 'b', 'תל אביב');
+    await search(page);
+    const wide = { ...FORM };
+    await shows(page, wide);
+    const fourth = await listedName(page, 3);
+    await listedPlace(page, 3).locator('.place-main').click();
+    await shows(page, { ...wide, place: fourth });
+    await page.goBack();
+    await shows(page, wide);
+    assert.equal(await page.locator('#map .pin-place.is-active').count(), 0);
+    // Picked on the map, too: the map stays where the user has it.
+    await page.locator('#map .pin-place').first().dispatchEvent('click');
+    assert.notEqual((await view(page)).place, null);
+    await page.goBack();
+    await shows(page, wide);
+    await page.goBack();
+    assert.equal(page.url(), 'about:blank');
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+});
+
 test('desktop: the form stays beside the results, and the chips are under the results heading', async () => {
   const { page, context } = await openApp();
   await pickSuggestion(page, 'a', 'חיפה');
