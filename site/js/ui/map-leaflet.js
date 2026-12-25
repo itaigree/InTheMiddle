@@ -346,7 +346,10 @@ export async function createLeafletMap(container, { overview } = {}) {
       miniStale = true;
       const entry = placeId && markers.get(placeId);
       drawLegs(entry ? entry.marker.getLatLng() : null);
-      if (!entry) return updateOverview();
+      if (!entry) {
+        map.closePopup();
+        return updateOverview();
+      }
       setMarkerIcon(placeId, true);
       // Zooming in brings the place to the middle, so its bubble needs no panning
       // (which would cut the zoom short).
