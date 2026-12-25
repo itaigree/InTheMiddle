@@ -1232,7 +1232,8 @@ body.has-map .map-placeholder {
   color: var(--muted);
 }
 
-.options-chevron {
+.options-chevron,
+.place-chevron {
   flex: none;
   width: 16px;
   height: 16px;
@@ -1496,7 +1497,6 @@ body.has-map .map-placeholder {
 }
 
 .place-main {
-  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 12px;
@@ -1528,7 +1528,7 @@ body.has-map .map-placeholder {
   height: 32px;
   border-radius: 50%;
   background: var(--cat);
-  box-shadow: 0 0 0 3px var(--surface);
+  box-shadow: 0 0 0 3px var(--row, var(--surface));
   flex: none;
 }
 
@@ -1546,7 +1546,7 @@ body.has-map .map-placeholder {
 .place-rank {
   padding: 0 4px;
   border-radius: 4px;
-  background: var(--surface);
+  background: var(--row, var(--surface));
   color: var(--muted);
   font-size: 0.6875rem;
   font-weight: 600;
@@ -1787,6 +1787,7 @@ body.has-map .map-placeholder {
 /* The place you picked: its category's colour as a band, and the yellow way out. */
 .place-card.is-active .place-main,
 .picked .place-main {
+  position: relative; /* over the strip's line */
   background: var(--cat-band);
   color: #fff;
   padding-bottom: 14px;
@@ -2198,6 +2199,52 @@ body.has-map .map-placeholder {
   display: none;
 }
 
+/* The whole row picks the place: its button reaches over the times and their line, and the
+   chevron at the end of the name says that the row opens. */
+#place-list > .place-card:not(.is-active) .place-main::after {
+  content: '';
+  position: absolute;
+  z-index: 1; /* over the line's station too */
+  inset: 0;
+}
+
+#place-list > .place-card:not(.is-active):active {
+  --row: var(--surface-2);
+  background: var(--row);
+}
+
+@media (hover: hover) {
+  #place-list > .place-card:not(.is-active):hover {
+    --row: var(--surface-2);
+    background: var(--row);
+  }
+}
+
+#place-list > .place-card:not(.is-active) .place-main:focus-visible {
+  outline: none;
+}
+
+#place-list > .place-card:not(.is-active) .place-main:focus-visible::after {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+  border-radius: var(--radius);
+}
+
+/* In the middle of the name's first line; the details under it keep the row's whole width. */
+.place-chevron {
+  position: absolute;
+  top: 15px;
+  inset-inline-end: 16px;
+}
+
+#place-list > .place-card:not(.is-active) .place-name {
+  padding-inline-end: 24px;
+}
+
+.place-card.is-active .place-chevron,
+.picked .place-chevron {
+  display: none;
+}
 
 /* The picked card under the map has no strip line beside it: its rows start at the edge. */
 .picked .place-times,

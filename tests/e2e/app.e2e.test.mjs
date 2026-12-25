@@ -1686,6 +1686,44 @@ test('more places than the list holds: the counts say so, and "show more" lists 
   await context.close();
 });
 
+test('the whole row picks its place, from the name to the times and the line between them, and shows that it opens', async () => {
+  for (const viewport of [{ width: 320, height: 640 }, { width: 1280, height: 900 }]) {
+    for (const query of ['?a=%D7%97%D7%99%D7%A4%D7%94&all=32.79400,34.98960&b=%D7%AA%D7%9C+%D7%90%D7%91%D7%99%D7%91&bll=32.08530,34.78180&c=cafe,park', GROUP_LINK]) {
+      const { page, context, errors } = await openApp({ viewport, query });
+      const row = page.locator('#place-list .place-card').nth(1);
+      await row.waitFor({ timeout: 20000 });
+      await page.waitForTimeout(1600); // the page scrolls to the results
+      assert.equal(await row.locator('.is-group').count(), query === GROUP_LINK ? 1 : 0);
+      // Every point of the row, in the middle of the screen, is its button's.
+      const missed = await row.evaluate((el) => {
+        el.scrollIntoView({ block: 'center' });
+        const { left, top, width, height } = el.getBoundingClientRect();
+        const points = [];
+        for (let x = 4; x < width; x += 8) for (let y = 2; y < height; y += 4) points.push([left + x, top + y]);
+        return points.filter(([x, y]) => document.elementFromPoint(x, y)?.closest('.place-main') !== el.querySelector('.place-main')).length;
+      });
+      assert.equal(missed, 0, `${missed} points of the row do nothing at ${viewport.width}px`);
+      assert.ok(await row.locator('.place-chevron').isVisible());
+      const name = await row.locator('.place-name').textContent();
+      const { x, y, width, height } = await row.locator('.place-times').boundingBox();
+      await page.mouse.click(x + width - 90, y + height / 2);
+      const picked = page.locator(isPhoneViewport(page) ? '#picked .place-card' : '#place-list .place-card.is-active');
+      await picked.waitFor();
+      assert.equal(await picked.locator('.place-name').textContent(), name);
+      // Open, it has nothing more to open; its links are links.
+      assert.equal(await picked.locator('.place-chevron').isVisible(), false);
+      const waze = picked.locator('.waze');
+      await waze.scrollIntoViewIfNeeded();
+      assert.ok(await waze.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+      }));
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  }
+});
+
 test('a row of the list never ends (or starts) in a dot, and screen readers hear no dots', async () => {
   const { page, context, errors } = await openApp({ viewport: { width: 500, height: 900 } });
   await manyPlaces(context, 6);
