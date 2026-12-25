@@ -1287,8 +1287,8 @@ $('trip').addEventListener('click', () => {
  * picked place, then (phones) the results that took the form's place. The address stays
  * the site's own in all of them, and a reload shows the entry it is on. An entry has:
  * - `search`: the search, as a link's query (fillForm reads it);
- * - `run`: which search's results these are. After another search, the entries under its
- *   own still hold the one before;
+ * - `run`: which search's results these are (`id`), and at what `depth` they came. After
+ *   another search, the entries under and past its own still hold the one before;
  * - `folded`: the results have the form's place (phones);
  * - `place`: the picked place's id; `shared`: a link brought it, not a tap here;
  * - `picks`: the entry was added for a picked place, so the next one picked replaces it.
@@ -1300,6 +1300,7 @@ $('trip').addEventListener('click', () => {
 let entry = { depth: 0, ...history.state };
 /** The `run` of the results on screen. */
 let shownRun = entry.run;
+const isShownRun = ({ run }) => run?.id === shownRun?.id;
 // Entries differ in what is on the page (a card, the form), so where to scroll is worked out below.
 history.scrollRestoration = 'manual';
 
@@ -1328,14 +1329,15 @@ const rowOf = (id) => [...$('place-list').children].find((card) => card.dataset.
 function enterResults({ folded, restore, background }) {
   if (background) return setEntry({ search: shownSearch, place: null, shared: false });
   if (restore) {
-    shownRun = entry.run ?? Date.now();
+    shownRun = entry.run ?? { id: Date.now(), depth: entry.depth };
     return setEntry({ search: shownSearch, run: shownRun, folded });
   }
-  shownRun = Date.now();
-  const results = { search: shownSearch, run: shownRun, place: null, shared: false };
   // Searched from the page's first entry: that one is the form, and Back returns to it.
   // Further on (the form was opened over other results) there is one to return to already.
-  if (folded && !isFolded() && !entry.depth) {
+  const overForm = folded && !isFolded() && !entry.depth;
+  shownRun = { id: Date.now(), depth: overForm ? 1 : entry.depth };
+  const results = { search: shownSearch, run: shownRun, place: null, shared: false };
+  if (overForm) {
     setEntry({ ...results, folded: false });
     addEntry({ folded: true });
   } else {
@@ -1345,15 +1347,17 @@ function enterResults({ folded, restore, background }) {
 
 window.addEventListener('popstate', (e) => {
   const left = entry;
-  entry = { depth: 0, ...e.state };
-  const back = entry.depth < left.depth;
-  // Results that another search replaced: nothing to return to, go on past them.
-  if (entry.run !== shownRun && entry.depth) {
-    history.go(back ? -entry.depth : 1);
+  const to = { depth: 0, ...e.state };
+  const back = to.depth < left.depth;
+  // Results that another search replaced: nothing to return to. Back goes on past them, and
+  // Forward too, to the results on screen; past those there is nothing, so it goes back.
+  if (!isShownRun(to) && to.depth) {
+    history.go(back ? -to.depth : to.depth < shownRun.depth ? 1 : left.depth - to.depth);
     return;
   }
+  entry = to;
   // Under those is where the search on screen started from: the form.
-  if (entry.run !== shownRun) setEntry({ folded: false, place: null, shared: false });
+  if (!isShownRun(entry)) setEntry({ folded: false, place: null, shared: false });
   // (The priority may have changed since the entry was added.)
   setEntry({ search: shownSearch ?? entry.search, run: shownRun });
   const before = [isFolded(), pickedId()];
@@ -1363,8 +1367,9 @@ window.addEventListener('popstate', (e) => {
   else if (place.id !== before[1]) selectPlace(place, { from: 'link', scroll: !isPhone() });
   if (before[0] === isFolded() && before[1] === pickedId()) {
     // The same view (a filter had closed the place, say): a press of Back that does nothing isn't
-    // one. (While a reload's results are on their way there is no view to go by yet.)
-    if (back && entry.depth && (lastResult || !searching)) history.back();
+    // one, so go on, and from the page's first entry leave. (While a reload's results are on
+    // their way there is no view to go by yet.)
+    if (back && (lastResult || !searching)) history.back();
     return;
   }
   stopLanding();

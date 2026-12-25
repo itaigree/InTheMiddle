@@ -2375,6 +2375,80 @@ test('wide screens: Back leaves the list where it is, or brings the closed place
   await context.close();
 });
 
+test('wide screens: with the picked place closed by a filter or by another search, one press of Back leaves', async () => {
+  const { page, context, errors } = await openApp();
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  await listedPlace(page, 2).locator('.place-main').click();
+  await page.locator('#result-filters .filter-chip', { hasText: 'פארקים' }).click();
+  await shows(page, FORM);
+  await page.goBack();
+  await page.waitForURL('about:blank');
+  // Back in, with the results as they were or searched again.
+  await page.goForward();
+  await listedPlace(page, 1).waitFor({ timeout: 20000 });
+  await listedPlace(page, 1).locator('.place-main').click();
+  await pickSuggestion(page, 'b', 'ירושלים');
+  await page.locator('#submit').click();
+  await page.locator('#trip-b', { hasText: 'ירושלים' }).waitFor({ timeout: 20000 });
+  await shows(page, FORM);
+  await page.goBack();
+  await page.waitForURL('about:blank');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('Forward to a place of an earlier search changes nothing: a reload shows the results on screen', async () => {
+  // Wide screens: a place picked and closed, then another search from the same entry.
+  const { page, context, errors } = await openApp();
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  await listedPlace(page, 2).locator('.place-main').click();
+  await page.goBack();
+  await shows(page, FORM);
+  await pickSuggestion(page, 'b', 'ירושלים');
+  await page.locator('#submit').click();
+  await page.locator('#trip-b', { hasText: 'ירושלים' }).waitFor({ timeout: 20000 });
+  await page.goForward();
+  await shows(page, FORM);
+  await page.reload();
+  await listedPlace(page, 0).waitFor({ timeout: 20000 });
+  assert.equal(await page.locator('#trip-b').textContent(), 'ירושלים');
+  await shows(page, FORM);
+  // The same again after the reload.
+  await page.goForward();
+  await shows(page, FORM);
+  await page.goBack();
+  await page.waitForURL('about:blank');
+  assert.deepEqual(errors, []);
+  await context.close();
+
+  // Phones: Back from the form while its search is still going, and the results come after it.
+  const phone = await phoneResults();
+  await phone.page.locator('#trip').click();
+  await pickSuggestion(phone.page, 'b', 'ירושלים');
+  await phone.context.route(/overpass/, async (route) => {
+    await new Promise((done) => setTimeout(done, 1500));
+    await route.fallback();
+  });
+  await phone.page.locator('#submit').click();
+  await phone.page.goBack();
+  await shows(phone.page, RESULTS);
+  await phone.page.locator('#trip-b', { hasText: 'ירושלים' }).waitFor({ timeout: 20000 });
+  await phone.page.goForward();
+  await shows(phone.page, RESULTS);
+  await phone.page.reload();
+  await listedPlace(phone.page, 0).waitFor({ timeout: 20000 });
+  assert.equal(await phone.page.locator('#trip-b').textContent(), 'ירושלים');
+  await shows(phone.page, RESULTS);
+  await phone.page.goBack();
+  await shows(phone.page, FORM);
+  assert.deepEqual(phone.errors, []);
+  await phone.context.close();
+});
+
 test('desktop: the form stays beside the results, and the chips are under the results heading', async () => {
   const { page, context } = await openApp();
   await pickSuggestion(page, 'a', 'חיפה');
