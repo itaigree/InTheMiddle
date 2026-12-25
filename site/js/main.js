@@ -56,6 +56,7 @@ const NOTICE_TEXT = {
     'לא מצאנו תחבורה ציבורית בזמן היציאה שנבחר (אולי שבת, חג או שעת לילה), ולכן חישבנו את הצד הזה לפי נסיעה ברכב.',
   'transit-error': 'לא הצלחנו לחשב כרגע זמני תחבורה ציבורית, ולכן חישבנו את הצד הזה לפי נסיעה ברכב.',
   'departure-past': 'זמן היציאה שנבחר כבר עבר, אז חיפשנו לפי יציאה עכשיו.',
+  'departure-invalid': 'זמן היציאה שבקישור לא תקין, אז חיפשנו לפי יציאה עכשיו.',
   bypass: (result) => `${fastRoad(result)} עוברת ביהודה ושומרון, אז חישבנו את האמצע לפי הדרך המהירה ביותר שעוקפת אותם.`,
   'bypass-failed': (result) =>
     `לא מצאנו דרך שעוקפת את יהודה ושומרון, אז חישבנו את האמצע לפי ${fastRoad(result)}, שעוברת שם. מקומות שמעבר לקו הירוק לא מוצגים.`,
@@ -831,9 +832,9 @@ function setBusy(busy, { background = false, label = 'מחפשים…' } = {}) {
 /**
  * Run a search from the form, or re-run `request` (an earlier one) after the
  * provider changed. `pick`: the id of a place to open the results on (a shared place link);
- * `notice`: one more notice to show with the results.
+ * `notices`: more notices to show with the results.
  */
-async function runSearch({ request = null, redo = false, background = false, pick = null, notice = null } = {}) {
+async function runSearch({ request = null, redo = false, background = false, pick = null, notices = [] } = {}) {
   if (!request) {
     const problems = validateForm();
     if (problems.length) {
@@ -956,10 +957,10 @@ async function runSearch({ request = null, redo = false, background = false, pic
     // its error screen late): its results would sit on a broken map, so redo it.
     // (A block recorded by another tab doesn't make this tab's results wrong.)
     if (result.provider.id === 'google' && googleFailures !== failuresBefore && !redo) {
-      return await runSearch({ request, redo: true, background, pick, notice });
+      return await runSearch({ request, redo: true, background, pick, notices });
     }
     if (request.departurePast) result.res.notices.unshift('departure-past');
-    if (notice) result.res.notices.unshift(notice);
+    result.res.notices.unshift(...notices);
     result.res.searchedAt = Date.now();
     // Say why there are few places when a filter took some away.
     const { places } = result.res;
@@ -1662,7 +1663,7 @@ function fetchSnapshot(id) {
  * and put their search in the form. If they're gone (or out of reach), an older
  * link that also carries the search runs it; a short one says so.
  */
-async function openSnapshot(id, { pick = null, canSearch = false } = {}) {
+async function openSnapshot(id, { pick = null, canSearch = false, notices = [] } = {}) {
   const seq = ++searchSeq;
   setBusy(true, { label: 'טוענים את התוצאות…' });
   showStatus('progress', 'פותחים את התוצאות ששותפו…');
@@ -1697,7 +1698,7 @@ async function openSnapshot(id, { pick = null, canSearch = false } = {}) {
   setBusy(false);
   if (!opened) {
     if (canSearch) {
-      runSearch({ pick, notice: 'snapshot-missing' });
+      runSearch({ pick, notices: ['snapshot-missing', ...notices] });
     } else {
       showStatus('error', gone ? SNAPSHOT_GONE_TEXT : SNAPSHOT_UNREACHABLE_TEXT);
       revealStatus();
@@ -1887,11 +1888,12 @@ function init() {
   // A shared link: show its results right away, on the place it shared if any. (Not
   // inside a frame, where another site could run billed searches on visitors' behalf.)
   const canSearch = Boolean(state.a && state.b);
+  const notices = state.badDeparture ? ['departure-invalid'] : [];
   if (state.snapshot && shareStore && !isFramed()) {
     // Stored results (a short link has only them; an older link has its search too).
-    openSnapshot(state.snapshot, { pick: state.place, canSearch });
+    openSnapshot(state.snapshot, { pick: state.place, canSearch, notices });
   } else if (canSearch && !isFramed()) {
-    runSearch({ pick: state.place, notice: state.snapshot ? 'snapshot-missing' : null });
+    runSearch({ pick: state.place, notices: state.snapshot ? ['snapshot-missing', ...notices] : notices });
   } else {
     // A short link, and no share service to ask for its results.
     if (state.snapshot && !shareStore && !canSearch) showStatus('error', SNAPSHOT_UNREACHABLE_TEXT);
