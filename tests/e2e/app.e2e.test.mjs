@@ -3475,6 +3475,60 @@ test('the town the middle is in stays the same however the list is sorted: the o
   await context.close();
 });
 
+test('phones: a pin tapped on the map stays on screen with its card, and a list scrolled to stays put when the card closes', async () => {
+  const { page, errors, context } = await openApp({ viewport: { width: 390, height: 700 } });
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'ירושלים');
+  await search(page);
+  await page.waitForTimeout(1600); // the page scrolls to the results
+  // Where a finger hits one, on what is seen of the map under the header.
+  const tapPin = async () => {
+    const pin = await page.evaluate(() => {
+      for (const el of document.querySelectorAll('#map .pin-place:not(.is-active)')) {
+        const r = el.getBoundingClientRect();
+        const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+        if (y > 90 && document.elementFromPoint(x, y)?.closest('.pin-place') === el) return { x, y };
+      }
+      return null;
+    });
+    await page.mouse.click(pin.x, pin.y);
+    await page.locator('#picked').waitFor();
+    await page.waitForTimeout(400);
+  };
+  const top = (selector) => page.locator(selector).evaluate((el) => Math.round(el.getBoundingClientRect().top));
+  const bottom = (selector) => page.locator(selector).evaluate((el) => el.getBoundingClientRect().bottom);
+  // From the results as they open, from another place's card, and with the map half scrolled away.
+  for (const y of [null, null, 150]) {
+    if (y !== null) {
+      await page.goBack();
+      await page.locator('#picked').waitFor({ state: 'hidden' });
+      await page.evaluate((to) => window.scrollTo(0, to), y);
+    }
+    const before = await page.evaluate(() => Math.round(window.scrollY));
+    const mapTop = await top('.map-wrap');
+    await tapPin();
+    assert.equal(await page.evaluate(() => Math.round(window.scrollY)), before, 'the page did not move');
+    assert.equal(await top('.map-wrap'), mapTop);
+    assert.ok((await bottom('#picked')) <= 700, 'the whole card is on screen');
+  }
+  // Down at the list the other way round: what is tapped there stays under the finger as the card goes.
+  for (const control of ['#result-order label:first-child', '#result-filters button:last-child']) {
+    if (await page.locator('#picked').isHidden()) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await tapPin();
+    }
+    await page.evaluate(() => window.scrollBy(0, document.querySelector('#result-order').getBoundingClientRect().top - 200));
+    await page.waitForTimeout(200);
+    const before = await top(control);
+    await page.locator(control).click();
+    await page.locator('#picked').waitFor({ state: 'hidden' });
+    await page.waitForTimeout(400);
+    assert.ok(Math.abs((await top(control)) - before) <= 2, `${control}: ${before} → ${await top(control)}`);
+  }
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test('phones, more starting points: the picked card\'s rows line up inside it, and the place\'s name on the map is clear of the corner map', async () => {
   const query = `?${new URLSearchParams({ a: 'שדרות ירושלים 120, ראשון לציון', all: '31.96,34.8', b: 'תל אביב', bll: '32.0853,34.7818', p3: 'באר שבע', p3ll: '31.2518,34.7913', c: 'cafe,park' })}`;
   const { page, errors, context } = await openApp({ viewport: { width: 360, height: 640 }, contextOptions: { reducedMotion: 'reduce' }, query });

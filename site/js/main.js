@@ -1494,10 +1494,25 @@ function selectPlace(place, { from, scroll = true }) {
   // On phones the map and the list are far apart: the picked place's card comes
   // up under the map, so the map and its links (Waze etc.) are on screen together.
   // Before the map zooms in: the map may get shorter to make room for the card.
-  if (phone) showPicked(place);
+  if (phone && from === 'map') keepPageStill(() => showPicked(place));
+  else if (phone) showPicked(place);
   if (from !== 'map') mapZoomedIn = true;
   onMap((map) => map.highlight(place.id, { focus: from !== 'map' }));
   if (phone && scroll && from !== 'map') scrollIntoPlace(resultsTop());
+}
+
+/**
+ * Make a change under the map without the page moving with it: the browser would scroll by
+ * the height of a card that appears over the list, to keep the list in place, and take the
+ * map and the pin just tapped off the screen. Only for the change itself: when the card
+ * closes over a list that is scrolled to, keeping the list in place is right.
+ */
+function keepPageStill(change) {
+  const { style } = document.body;
+  style.overflowAnchor = 'none';
+  change();
+  // Until the change was drawn.
+  requestAnimationFrame(() => requestAnimationFrame(() => style.removeProperty('overflow-anchor')));
 }
 
 /** Put the picked place away: its card, and on the map its pin and (if it was zoomed in on) the zoom. */
