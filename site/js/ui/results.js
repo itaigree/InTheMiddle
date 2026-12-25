@@ -132,15 +132,19 @@ export function renderFilters(container, places, active, onChange) {
   if (focused) [...container.children].find((b) => b.dataset.filter === focused)?.focus();
 }
 
-/** How fair a place is, said as the difference itself: "7 דק׳ יותר מתל אביב". */
-function fairnessText(place, labels) {
+/**
+ * How fair a place is, said as the difference itself: "7 דק׳ יותר מתל אביב". By the
+ * minutes the card shows above it, so it is always what they come to.
+ */
+export function fairnessText(place, labels) {
   if (place.times) return groupFairnessText(place, labels?.all);
   const level = fairnessLevel(place.timeA, place.timeB);
-  if (place.diff < 60) return { level, text: 'אותו זמן נסיעה משני הצדדים' };
-  const aLonger = place.timeA > place.timeB;
+  const [a, b] = [place.timeA, place.timeB].map(durationMinutes);
+  if (a === b) return { level, text: 'אותו זמן נסיעה משני הצדדים' };
+  const aLonger = a > b;
   const from = aLonger ? labels?.a : labels?.b;
   const longer = from ? `מ${from}` : `לצד ${aLonger ? 'א׳' : 'ב׳'}`;
-  return { level, text: `${formatDuration(place.diff)} יותר ${longer}` };
+  return { level, text: `${formatDuration(Math.abs(a - b) * 60)} יותר ${longer}` };
 }
 
 /**
