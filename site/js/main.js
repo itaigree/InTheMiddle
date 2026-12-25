@@ -318,9 +318,11 @@ function getPriority() {
   return document.querySelector('input[name="priority"]:checked')?.value || 'balanced';
 }
 
+/** Chosen in the form's options and over the results: one choice, shown in both. */
+const PRIORITY_RADIOS = 'input[name="priority"], input[name="result-priority"]';
+
 function setPriority(priority) {
-  const radio = document.querySelector(`input[name="priority"][value="${priority}"]`);
-  if (radio) radio.checked = true;
+  for (const radio of document.querySelectorAll(PRIORITY_RADIOS)) if (radio.value === priority) radio.checked = true;
   $('priority-hint').textContent = priorityHint(getPriority());
 }
 
@@ -328,9 +330,10 @@ function setPriority(priority) {
  * A new priority re-sorts the results on screen right away: the travel times
  * are known, only the order changes (no new searches).
  */
-function priorityChanged() {
-  const priority = getPriority();
-  $('priority-hint').textContent = priorityHint(priority);
+function priorityChanged({ target }) {
+  const priority = target.value;
+  setPriority(priority);
+  updateOptionsSummary();
   if (!lastResult || !lastQuery) return;
   lastQuery = { ...lastQuery, priority };
   if (shownRequest) shownRequest = { ...shownRequest, priority };
@@ -339,21 +342,22 @@ function priorityChanged() {
   // Not over shared results: a reload shows those again, it doesn't search.
   if (!lastResult.sharedAt) shownSearch = searchLink(lastQuery, { own: true });
   setEntry({ search: shownSearch, place: null, shared: false });
-  renderSummary($('results-summary'), lastResult);
   slideIntoNewOrder($('place-list'), renderList);
 }
 
 /**
  * Re-render the list, then let each station slide from where it was to its new place
- * on the line (none of it when the visitor asked for reduced motion).
+ * on the line (none of it when the visitor asked for reduced motion). Its place in the
+ * list, not on the screen: a picked card that closes above moves the whole list.
  */
 function slideIntoNewOrder(list, render) {
-  const before = new Map([...list.children].map((card) => [card.dataset.placeId, card.getBoundingClientRect().top]));
+  const topOf = (card) => card.getBoundingClientRect().top - list.getBoundingClientRect().top;
+  const before = new Map([...list.children].map((card) => [card.dataset.placeId, topOf(card)]));
   render();
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   for (const card of list.children) {
     const from = before.get(card.dataset.placeId);
-    const shift = from === undefined ? 0 : from - card.getBoundingClientRect().top;
+    const shift = from === undefined ? 0 : from - topOf(card);
     if (Math.abs(shift) < 1) continue;
     card.animate([{ transform: `translateY(${shift}px)` }, { transform: 'none' }], {
       duration: 520,
@@ -362,7 +366,7 @@ function slideIntoNewOrder(list, render) {
   }
 }
 
-for (const radio of document.querySelectorAll('input[name="priority"]')) radio.addEventListener('change', priorityChanged);
+for (const radio of document.querySelectorAll(PRIORITY_RADIOS)) radio.addEventListener('change', priorityChanged);
 
 function selectedCategories() {
   return [...document.querySelectorAll('#category-chips input:checked')].map((i) => i.value);
@@ -1421,6 +1425,8 @@ async function showResult(result, provider, { scroll = true, status = true, fold
   $('results').hidden = false;
   warmShareService();
   renderSummary($('results-summary'), result);
+  // One place has no order to speak of.
+  $('result-order').hidden = result.places.length < 2;
   renderList();
 
   // Show the map box right away (it fills in when the map is ready), so the

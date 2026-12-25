@@ -1440,6 +1440,26 @@ body.has-map .map-placeholder {
   font-weight: 500;
 }
 
+/* What matters more, over the list it sorts: beside its name, or under it where that's too narrow. */
+.result-order {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.result-order-label {
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+/* On the page's own ground the track is a step darker than on a panel. */
+.result-order .segmented {
+  flex: 1 1 220px;
+  background: var(--line);
+}
+
 .result-filters {
   overflow-x: auto;
   flex-wrap: nowrap;

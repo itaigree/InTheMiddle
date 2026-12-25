@@ -56,20 +56,7 @@ export function guessAreaName(places, sample = 10) {
   return best ? best[0] : null;
 }
 
-/** "נקודת האמצע נמצאת באזור חדרה, בערך 34 דק׳ נסיעה מכל צד." */
-/** How the list is sorted, by what the user said matters more. */
-const ORDER_TEXT = {
-  equal: 'מסודרים קודם לפי כמה זמן הנסיעה שווה לשני הצדדים.',
-  balanced: 'מסודרים לפי כמה הם מאוזנים וקרובים לשני הצדדים.',
-  gap: 'מסודרים בעיקר לפי כמה הם קרובים, גם אם יש פער בין הצדדים.',
-};
-/** …for three or more starting points. */
-const GROUP_ORDER_TEXT = {
-  equal: 'מסודרים קודם לפי כמה זמן הנסיעה שווה לשניים שהכי רחוקים זה מזה.',
-  balanced: 'מסודרים לפי כמה הם מאוזנים וקרובים לכולם.',
-  gap: 'מסודרים בעיקר לפי כמה הם קרובים, גם אם יש פער בין זמני הנסיעה.',
-};
-
+/** "נקודת האמצע נמצאת באזור חדרה, בערך 34 דק׳ נסיעה מכל צד. מצאנו 26 מקומות." */
 export function renderSummary(container, result) {
   container.replaceChildren();
   // Only claim an equal time when it was measured on both sides, not guessed.
@@ -93,10 +80,8 @@ export function renderSummary(container, result) {
       container.append('בערך ', el('strong', null, formatDuration(time)), ' נסיעה מכל צד. ');
     }
   }
-  const order = result.group ? GROUP_ORDER_TEXT : ORDER_TEXT;
   const n = result.places.length;
-  // One place has no order to speak of.
-  container.append(n > 1 ? `מצאנו ${formatCount(n)} מקומות, ${order[result.priority] || order.balanced}` : n ? 'מצאנו מקום אחד.' : '');
+  container.append(n > 1 ? `מצאנו ${formatCount(n)} מקומות.` : n ? 'מצאנו מקום אחד.' : '');
 }
 
 /**

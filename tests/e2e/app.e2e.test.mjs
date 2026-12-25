@@ -371,10 +371,86 @@ test('free mode: nothing in the middle itself → the search widens until it fin
   await openOptions(page);
   await page.locator('input[name="priority"][value="gap"]').check({ force: true });
   assert.match(await page.locator('#priority-hint').textContent(), /פער גדול יותר/);
-  assert.match(await page.locator('#results-summary').textContent(), /גם אם יש פער בין הצדדים/);
+  // …which the choice over the list says too.
+  assert.equal(await page.locator('#result-order input:checked').inputValue(), 'gap');
   assert.equal(osmLog.overpass.length + osmLog.osrmTable.length + osmLog.osrmRoute.length, requests);
   // The link to this search keeps the choice.
   assert.equal((await sharedLink(page)).searchParams.get('f'), 'gap');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('phones: what matters more is chosen right over the list it re-sorts, and the form says the same', async () => {
+  const { page, osmLog, errors, context } = await openApp({ viewport: { width: 360, height: 740 } });
+  await context.route('https://overpass-api.de/**', (route) => {
+    const [, lat, lng] = new URLSearchParams(route.request().postData()).get('data').match(/around:\d+,([\d.]+),([\d.]+)/).map(Number);
+    // Cafés to the side of the middle, a long way from both; parks nearer it, but nearer to one side.
+    const elements = Array.from({ length: 12 }, (_, k) => ({
+      type: 'node',
+      id: 9100 + k,
+      ...(k < 6 ? { lat: lat + k * 0.0001, lon: lng - 0.12, tags: { amenity: 'cafe', name: `קפה ${k}` } } : { lat: lat + 0.025 + k * 0.0001, lon: lng + 0.0025, tags: { leisure: 'park', name: `גינה ${k}` } }),
+    }));
+    route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ elements }) });
+  });
+  assert.equal(await page.locator('#result-order').isVisible(), false);
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  await page.waitForTimeout(1600); // the page scrolls to the results
+  const order = page.getByRole('radiogroup', { name: 'מה חשוב יותר?' });
+  assert.equal(await order.getByRole('radio', { checked: true }).inputValue(), 'balanced');
+  const names = () => page.locator('#place-list .place-name').allTextContents();
+  const balanced = await names();
+  const requests = freeRequests(osmLog);
+  await order.scrollIntoViewIfNeeded();
+  assert.match(balanced[0], /גינה/);
+  await order.getByText('זמן שווה').click();
+  const equal = await names();
+  assert.match(equal[0], /קפה/);
+  assert.deepEqual([...equal].sort(), [...balanced].sort());
+  assert.equal(freeRequests(osmLog), requests, 'no new requests');
+  // The list it moves starts on screen, right under it, and its rows slide to their new places.
+  assert.ok(await page.evaluate(() => document.querySelector('#place-list').getBoundingClientRect().top < window.innerHeight));
+  assert.ok(await page.evaluate(() => document.getAnimations().some((a) => a.effect?.target?.classList?.contains('place-card'))));
+  // The keyboard goes on from there: the choice stays, only the list is drawn again.
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement.value), 'balanced');
+  assert.deepEqual(await names(), balanced);
+  await page.keyboard.press('ArrowDown');
+  // The form has it chosen, and the next search keeps it.
+  await page.locator('#trip').click();
+  assert.match(await optionsSummary(page), /פער גמיש/);
+  await openOptions(page);
+  assert.equal(await page.locator('input[name="priority"]:checked').inputValue(), 'gap');
+  // And the other way round.
+  await page.locator('#options .segmented').getByText('זמן שווה').click();
+  assert.equal(await page.locator('#result-order input:checked').inputValue(), 'equal');
+  assert.deepEqual(await names(), equal);
+  assert.equal((await sharedLink(page)).searchParams.get('f'), 'equal');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('a single place: nothing to sort, so no choice of what matters more over it', async () => {
+  const { page, errors, context } = await openApp();
+  let count = 1;
+  await context.route('https://overpass-api.de/**', (route) => {
+    const [, lat, lng] = new URLSearchParams(route.request().postData()).get('data').match(/around:\d+,([\d.]+),([\d.]+)/).map(Number);
+    const elements = Array.from({ length: count }, (_, k) => ({ type: 'node', id: 9200 + k, lat: lat + k * 0.002, lon: lng, tags: { leisure: 'park', name: `גינה ${k}` } }));
+    route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ elements }) });
+  });
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  assert.equal(await page.locator('#place-list .place-card').count(), 1);
+  assert.match(await page.locator('#results-summary').textContent(), /מצאנו מקום אחד\.$/);
+  assert.equal(await page.locator('#result-order').isVisible(), false);
+  // Two have an order.
+  count = 2;
+  await pickSuggestion(page, 'b', 'ירושלים');
+  await search(page);
+  await page.locator('#place-list .place-card').nth(1).waitFor();
+  assert.equal(await page.locator('#result-order').isVisible(), true);
   assert.deepEqual(errors, []);
   await context.close();
 });
@@ -383,7 +459,7 @@ test('a search link with a priority opens with it chosen', async () => {
   const { page, errors, context } = await openApp({ query: '?a=%D7%97%D7%99%D7%A4%D7%94&b=%D7%AA%D7%9C%20%D7%90%D7%91%D7%99%D7%91&f=equal' });
   await page.locator('#place-list .place-card').first().waitFor({ timeout: 20000 });
   assert.equal(await page.locator('input[name="priority"]:checked').getAttribute('value'), 'equal');
-  assert.match(await page.locator('#results-summary').textContent(), /זמן הנסיעה שווה/);
+  assert.equal(await page.locator('#result-order input:checked').inputValue(), 'equal');
   assert.deepEqual(errors, []);
   await context.close();
 });
@@ -2013,7 +2089,7 @@ test('phones, free mode: after a search the form folds away and the results star
   // The map right under the header; then the heading, the summary, the chips and the list, together.
   const mapTop = await top('.map-wrap');
   assert.ok(Math.abs(mapTop - headerBottom) < 24, `map at ${mapTop}px, header ends at ${headerBottom}px`);
-  const order = await Promise.all(['.map-wrap', '#results-title', '#results-summary', '#result-filters', '#place-list'].map(top));
+  const order = await Promise.all(['.map-wrap', '#results-title', '#results-summary', '#result-order', '#result-filters', '#place-list'].map(top));
   assert.deepEqual([...order].sort((x, y) => x - y), order, order.join(' < '));
   // The heading and chips are on the first screen with the map.
   assert.ok((await page.locator('#result-filters').boundingBox()).y < 900);
@@ -2249,7 +2325,7 @@ test('desktop: the form stays beside the results, and the chips are under the re
   await pickSuggestion(page, 'b', 'תל אביב');
   await search(page);
   assert.ok(await page.locator('#search-form').isVisible());
-  assert.equal(await page.locator('#results-summary + #result-filters').count(), 1);
+  assert.equal(await page.locator('#results-summary + #result-order + #result-filters').count(), 1);
   await context.close();
 });
 
@@ -3084,7 +3160,11 @@ test('more starting points: the results show everyone\'s time, everyone on the m
   // ג came by public transport, the others drove: the modes show.
   assert.equal(await first.locator('.group-time').nth(2).getAttribute('data-mode'), 'transit');
   // The summary speaks of the longest trip, and the order of everyone.
-  assert.match(await page.locator('#results-summary').textContent(), /הנסיעה הארוכה ביותר לנקודת האמצע: בערך .+ לכולם\./);
+  assert.match(await page.locator('#results-summary').textContent(), /^הנסיעה הארוכה ביותר לנקודת האמצע: בערך [^.]+\. מצאנו 10 מקומות\.$/);
+  // What the list is sorted by, in a group's words for whoever hears it.
+  const order = page.getByRole('radiogroup', { name: 'מה חשוב יותר?' });
+  assert.equal(await order.getAttribute('aria-describedby'), 'priority-hint');
+  assert.equal(await page.locator('#priority-hint').textContent(), 'זמן דומה לשניים שהכי רחוקים זה מזה, בלי להאריך את הדרך.');
   // One pin per starting point.
   assert.equal(await page.locator('#map .pin-a').count(), 1);
   assert.equal(await page.locator('#map .pin-b').count(), 1);

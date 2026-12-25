@@ -188,6 +188,15 @@
             </button>
           </div>
           <p id="results-summary" class="results-summary"></p>
+          <!-- What the list is sorted by: the same choice as in the form's options, right over the list it re-sorts. -->
+          <div id="result-order" class="result-order" role="radiogroup" aria-labelledby="result-order-label" aria-describedby="priority-hint" hidden>
+            <span id="result-order-label" class="result-order-label">מה חשוב יותר?</span>
+            <div class="segmented">
+              <label><input type="radio" name="result-priority" value="equal" /><span>זמן שווה</span></label>
+              <label><input type="radio" name="result-priority" value="balanced" checked /><span>מאוזן</span></label>
+              <label><input type="radio" name="result-priority" value="gap" /><span>פער גמיש</span></label>
+            </div>
+          </div>
           <!-- The kinds of places found, with the list they filter (on phones too, under the map). -->
           <div id="result-filters" class="chips result-filters" role="group" aria-label="סינון התוצאות" hidden></div>
           <ol id="place-list" class="place-list"></ol>
