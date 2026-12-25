@@ -2140,36 +2140,59 @@ async function phoneResults() {
 }
 const listedPlace = (page, i) => page.locator('#place-list .place-card').nth(i);
 const listedName = (page, i) => listedPlace(page, i).locator('.place-name').textContent();
+const rowTop = (page, i) => listedPlace(page, i).evaluate((row) => row.getBoundingClientRect().top);
+/** Scroll place number `i` of the list to the middle of the screen, and say how far down the screen it is then. */
+const toRow = async (page, i) => {
+  await listedPlace(page, i).evaluate((row) => row.scrollIntoView({ block: 'center' }));
+  await page.waitForTimeout(200);
+  return rowTop(page, i);
+};
+/** The whole row is on the screen. */
+const inSight = (page, i) =>
+  listedPlace(page, i).evaluate((row) => row.getBoundingClientRect().top >= -1 && row.getBoundingClientRect().bottom <= innerHeight + 1);
+const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 2, `${what}: ${b} → ${a}`);
 
 test('phones: Back closes the picked place where it was picked, then brings the form back, and only then leaves', async () => {
   const { page, context, errors } = await phoneResults();
-  const [sixth, eighth] = [await listedName(page, 5), await listedName(page, 7)];
-  await listedPlace(page, 5).scrollIntoViewIfNeeded();
-  await page.waitForTimeout(200);
-  const y = await page.evaluate(() => window.scrollY);
-  assert.ok(y > 300, `scrolled down the list (${y})`);
-  await listedPlace(page, 5).locator('.place-main').click();
-  await shows(page, placeView(sixth));
-  await page.waitForFunction(() => window.scrollY < 100); // up to the map
-  // Another place takes its turn: one press of Back closes them both.
-  await listedPlace(page, 7).locator('.place-main').click();
-  await shows(page, placeView(eighth));
+  await page.waitForTimeout(1600); // the page scrolls to the results
+  const last = (await page.locator('#place-list .place-card').count()) - 1;
+  assert.ok(last > 7, `a list long enough (${last + 1})`);
+  const [second, lastName] = [await listedName(page, 1), await listedName(page, last)];
+  const landed = () => page.waitForFunction(() => window.scrollY <= 1).then(() => page.waitForTimeout(200));
+  const secondTop = await toRow(page, 1);
+  await listedPlace(page, 1).locator('.place-main').click();
+  await shows(page, placeView(second));
+  await landed(); // up to the map
+  // Picked again (focus is still on its row, off the screen by now): that is not where it was picked.
+  await page.keyboard.press('Enter');
+  await landed();
+  await page.goBack();
+  await shows(page, RESULTS);
+  near(await rowTop(page, 1), secondTop, 'back at the place that was looked at');
+  await listedPlace(page, 1).locator('.place-main').click();
+  await shows(page, placeView(second));
+  await landed();
+  // Another place, far down the list, takes its turn: one press of Back closes them both.
+  const lastTop = await toRow(page, last);
+  await listedPlace(page, last).locator('.place-main').click();
+  await shows(page, placeView(lastName));
+  await landed();
   // Focus on a link of the card doesn't get lost with it.
   await page.locator('#picked .waze').focus();
   await page.goBack();
   await shows(page, RESULTS);
-  const back = await page.evaluate(() => window.scrollY);
-  assert.ok(Math.abs(back - (await page.evaluate(() => history.state.y))) <= 1 && back > 300, `back in the list (${back})`);
-  assert.equal(await page.evaluate(() => document.activeElement.closest('.place-card')?.querySelector('.place-name').textContent), eighth);
+  near(await rowTop(page, last), lastTop, 'back at the last place looked at, not at the first');
+  assert.equal(await page.evaluate(() => document.activeElement.closest('.place-card')?.querySelector('.place-name').textContent), lastName);
   assert.equal(await page.locator('.map-wrap').evaluate((el) => el.style.height), '');
   // The map too: nothing picked on it, no name bubble.
   assert.equal(await page.locator('#map .pin-place.is-active').count(), 0);
   await page.waitForFunction(() => !document.querySelector('#map .leaflet-popup'));
   // Forward opens it again.
   await page.goForward();
-  await shows(page, placeView(eighth));
+  await shows(page, placeView(lastName));
   await page.goBack();
   await shows(page, RESULTS);
+  near(await rowTop(page, last), lastTop, 'the same with the page still on its way up to the map');
   await page.goBack();
   await shows(page, FORM);
   assert.equal(await page.locator('#input-a').inputValue(), 'חיפה');
@@ -2317,6 +2340,39 @@ test('wide screens: Back closes the picked place; the form is beside the results
     assert.deepEqual(errors, []);
     await context.close();
   }
+});
+
+test('wide screens: Back leaves the list where it is, or brings the closed place back in sight', async () => {
+  const { page, context, errors } = await openApp();
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  const last = (await page.locator('#place-list .place-card').count()) - 1;
+  await toRow(page, 1);
+  await listedPlace(page, 1).locator('.place-main').click();
+  await toRow(page, last);
+  await listedPlace(page, last).locator('.place-main').click();
+  await page.waitForTimeout(200);
+  const before = await rowTop(page, last);
+  await page.goBack();
+  await shows(page, FORM);
+  near(await rowTop(page, last), before, 'the last place looked at');
+  // Gone on down the list, and up to its top, with a place picked.
+  for (const [picked, other] of [
+    [1, last],
+    [last, 0],
+  ]) {
+    await toRow(page, picked);
+    await listedPlace(page, picked).locator('.place-main').click();
+    await toRow(page, other);
+    if (!other) await page.evaluate(() => window.scrollTo(0, 0));
+    assert.equal(await inSight(page, picked), false);
+    await page.goBack();
+    await shows(page, FORM);
+    assert.equal(await inSight(page, picked), true, `place ${picked + 1} is in sight`);
+  }
+  assert.deepEqual(errors, []);
+  await context.close();
 });
 
 test('desktop: the form stays beside the results, and the chips are under the results heading', async () => {

@@ -1291,7 +1291,9 @@ $('trip').addEventListener('click', () => {
  *   own still hold the one before;
  * - `folded`: the results have the form's place (phones);
  * - `place`: the picked place's id; `shared`: a link brought it, not a tap here;
- * - `picks`: the entry was added for a picked place, so the next one picked replaces it;
+ * - `picks`: the entry was added for a picked place, so the next one picked replaces it.
+ *   It says where on the page that place was picked: `rowTop`, how far down the screen its
+ *   row was, or (picked on the map) `y`, how far the page was scrolled;
  * - `depth`: how many entries of this page are under it;
  * - `y`: where the page was scrolled to when the next entry was added over it.
  */
@@ -1310,13 +1312,14 @@ function setEntry(changes) {
 /** Add an entry over the current one: Back returns to that one, where it is scrolled now. */
 function addEntry(changes) {
   setEntry({ y: window.scrollY });
-  entry = { ...entry, picks: false, ...changes, depth: entry.depth + 1 };
+  entry = { ...entry, picks: null, ...changes, depth: entry.depth + 1 };
   delete entry.y;
   history.pushState(entry, '');
 }
 
 const isFolded = () => document.body.classList.contains('form-folded');
 const pickedId = () => $('place-list').querySelector('.place-card.is-active')?.dataset.placeId ?? null;
+const rowOf = (id) => [...$('place-list').children].find((card) => card.dataset.placeId === id);
 
 /**
  * The results of a new search are coming on screen: `folded` if they take the form's
@@ -1336,13 +1339,14 @@ function enterResults({ folded, restore, background }) {
     setEntry({ ...results, folded: false });
     addEntry({ folded: true });
   } else {
-    setEntry({ ...results, folded, picks: false });
+    setEntry({ ...results, folded, picks: null });
   }
 }
 
 window.addEventListener('popstate', (e) => {
-  const back = (e.state?.depth ?? 0) < entry.depth;
+  const left = entry;
   entry = { depth: 0, ...e.state };
+  const back = entry.depth < left.depth;
   // Results that another search replaced: nothing to return to, go on past them.
   if (entry.run !== shownRun && entry.depth) {
     history.go(back ? -entry.depth : 1);
@@ -1364,13 +1368,30 @@ window.addEventListener('popstate', (e) => {
     return;
   }
   stopLanding();
-  if (before[0] && !isFolded()) {
+  if (!isPhone()) {
+    // The list stays where it is, unless the row just closed is out of sight.
+    if (!place) rowOf(left.place)?.scrollIntoView({ block: 'nearest' });
+  } else if (before[0] && !isFolded()) {
     window.scrollTo(0, 0);
     // Focus doesn't stay down in the list: the trip is right before the form's fields.
     if (document.activeElement?.closest('.results, .picked')) $('trip').focus({ preventScroll: true });
-  } else if (back && entry.y !== undefined) window.scrollTo(0, entry.y);
-  else if (isPhone()) scrollIntoPlace(resultsTop());
+  } else if (back) scrollBackFrom(left);
+  else scrollIntoPlace(resultsTop());
 });
+
+/** Phones: scroll to where the page was when the entry just left was added, or its place picked. */
+function scrollBackFrom({ place, picks }) {
+  const to = entry;
+  const scroll = () => {
+    if (entry !== to) return;
+    const row = picks?.rowTop !== undefined && rowOf(place);
+    if (row) window.scrollBy(0, row.getBoundingClientRect().top - picks.rowTop);
+    else window.scrollTo(0, picks?.y ?? entry.y ?? 0);
+  };
+  scroll();
+  // After a quick press the page was still gliding up to the map, and goes a little further: once more.
+  requestAnimationFrame(scroll);
+}
 
 /**
  * Show a search's results. `restore`: as this entry of the tab's history had them (a
@@ -1471,8 +1492,11 @@ const hasTouchKeyboard = () => window.matchMedia('(pointer: coarse)').matches;
 
 /** The user picked a place, `from` the 'list' or the 'map'. Back closes it, however many were looked at. */
 function pickPlace(place, { from }) {
-  if (entry.picks) setEntry({ place: place.id });
-  else if (place.id !== pickedId()) addEntry({ place: place.id, shared: false, picks: true });
+  if (place.id !== pickedId()) {
+    const picks = from === 'list' ? { rowTop: rowOf(place.id).getBoundingClientRect().top } : { y: window.scrollY };
+    if (entry.picks) setEntry({ place: place.id, picks });
+    else addEntry({ place: place.id, shared: false, picks });
+  }
   selectPlace(place, { from });
 }
 
