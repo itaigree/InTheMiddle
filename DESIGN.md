@@ -217,7 +217,7 @@ Dark mode redefines every token on `:root` under `prefers-color-scheme: dark`: g
 - **Body** (400, 15px, 1.5): text and inputs (inputs at 1rem).
 - **Control** (400, 0.875rem): chips, segmented options, status, summary, tagline.
 - **Label** (500, 0.8125rem, muted): group legends, the "from" place names over picked times, place meta.
-- **Caption** (400, 0.75rem): photo credit, footer, chip counts.
+- **Caption** (400, 0.75rem): the gap over a row's line, photo credit, footer, chip counts.
 
 ### Named Rules
 **The Minutes First Rule.** On any place, the two times are the largest type in the row, in tabular figures, with the place's own line between them.
@@ -267,10 +267,15 @@ Icons are drawn line icons on a 24-unit grid with round caps and joins: category
 A 32px circle in the category colour holding the category icon in white at 18px; 24px with a 14px icon inside chips. In the list it carries a 3px surface ring that cuts it out of the spine, with the map number on a small tag beneath. On the picked band it inverts: white disc, icon stroked in `--cat-band`.
 
 ### Strip-map list
-A white panel with a 3px `line-strong` spine down the start edge, running from the first station to the last. Each row: roundel and number on the spine, name and one-line meta, then both times with the place's own split line between them, its station placed at `timeA / (timeA + timeB)` so it sits nearer the side that travels less. The whole row is one button that picks the place: a 16px chevron in `muted` ends the name's line, and the row fills with `surface-2` while pressed or hovered. Photos, credits, address, fairness line and actions are held back until a row is picked, keeping every row one station tall. The dot between two meta details belongs to the later detail (an `aria-hidden` span inside it), so it hides with it and a row never ends in a dot. The list holds the first 20 places; a full-width outlined "show more" button under it lists the rest, after them, keeping their numbers.
+A white panel with a 3px `line-strong` spine down the start edge, running from the first station to the last. Each row: roundel and number on the spine, name and one-line meta, then both times with the place's own split line between them, level with them, and over the middle of the line the gap in words, in `muted` caption size: "פער 8 דק׳", or "אותו זמן" (never the side: the station and the two times show it). The whole row is one button that picks the place: a 16px chevron in `muted` ends the name's line, and the row fills with `surface-2` while pressed or hovered. Photos, credits, address, fairness line and actions are held back until a row is picked, keeping every row one station tall (110px, seven to a phone's screen). When room runs out the line gives way first, down to 24px; the gap takes no width from it, and reaches over the times above their letters when it is the wider of the two. Only when the times and a 24px line can't share a row does ב's time go down to a row of its own; the times never shrink and are never cut. A screen reader hears the gap once, at the end of the row button's name. The dot between two meta details belongs to the later detail (an `aria-hidden` span inside it), so it hides with it and a row never ends in a dot. The list holds the first 20 places; a full-width outlined "show more" button under it lists the rest, after them, keeping their numbers.
+
+### The station's place on a line
+The station of a place's line, in the list and on the picked card, sits off the middle by the gap between the two times, nearer the side that travels less: `50% + 30% × gap / (|gap| + 8)` from א's end, the gap being א's minutes less ב's, as shown (`stationPosition` in `site/js/core/ranking.js`). It is in the exact middle only when both times shown are the same; every minute moves it, the first ones most: about 3% of the line at 1 minute, 12% at 5, 15% at 8, 21% at 20. It never passes 30%, and on a very short line at least 2px of each end still show beside it.
+
+**The Exaggerated Gap Rule.** The station exaggerates, on purpose. Drawn to scale (א's share of the two trips) it sat within a few percent of the middle on almost every row, and a fair place and a less fair one looked the same. That is honest because the number is always written next to it: in words over the line in a row, in a sentence under it on the picked card, both from the same minutes as the two times. So never draw a place's line without its gap in words, and never compute one of them from anything but the minutes shown. The trip band's and the start screen's stations mark the middle itself and stay in it.
 
 ### Picked card
-The picked place (under the map on phones; the active list row on desktop): the header is a full band in `--cat-band` with white text and an inverted roundel. Below it, each time sits under its starting place's name at 1.5rem, the line runs the card's full width at 6px with an 18px station, and the fairness line states the difference and the side in words ("7 דק׳ יותר מתל אביב"), its dot coloured by level (`good` great, `text` good, `warn` fair). Then the full-width yellow Waze and the two outlined actions.
+The picked place (under the map on phones; the active list row on desktop): the header is a full band in `--cat-band` with white text and an inverted roundel. Below it, each time sits under its starting place's name at 1.5rem, the line runs the card's full width at 6px with an 18px station (placed by the same rule as in the row it came from), and the fairness line states the difference and the side in words ("7 דק׳ יותר מתל אביב"), its dot coloured by level (`good` great, `text` good, `warn` fair); the row's short gap is left out there. Then the full-width yellow Waze and the two outlined actions.
 
 ### Trip band
 The always-dark header: the brand mark, the app name and tagline. After a search it shows the trip: א badge and place, the line with its ringed middle station, ב place and badge, and an edit pencil; the whole row is one button that returns to the form.
@@ -302,6 +307,7 @@ State changes ease over 0.15s (background, border, colour). The signature motion
 - **Do** draw every א-to-ב line with a hard stop between `side-a` and `side-b`, the ink-ringed station sitting on the stop.
 - **Do** put a place on screen as a station roundel in its category colour, with its icon in white at the 1.8 stroke.
 - **Do** set both travel times larger than the place's name, in tabular figures, with the place's own line between them.
+- **Do** write the gap next to every place's line, since its station exaggerates it.
 - **Do** hang lists of places off one spine as a strip map, and hold extras (photo, address, actions) until a row is picked.
 - **Do** keep `band` dark in both themes and let `ink` invert.
 - **Do** derive a picked header from `--cat-band` so white text holds in both themes.
