@@ -2369,7 +2369,7 @@ body.has-results .how {
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 2px 10px;
-  padding-top: 2px;
+  padding-top: 1px;
 }
 
 /* Between the two times: how far apart they are, over the line, which stays level with
