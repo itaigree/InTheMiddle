@@ -56,20 +56,7 @@ export function guessAreaName(places, sample = 10) {
   return best ? best[0] : null;
 }
 
-/** "נקודת האמצע נמצאת באזור חדרה, בערך 34 דק׳ נסיעה מכל צד." */
-/** How the list is sorted, by what the user said matters more. */
-const ORDER_TEXT = {
-  equal: 'מסודרים קודם לפי כמה זמן הנסיעה שווה לשני הצדדים.',
-  balanced: 'מסודרים לפי כמה הם מאוזנים וקרובים לשני הצדדים.',
-  gap: 'מסודרים בעיקר לפי כמה הם קרובים, גם אם יש פער בין הצדדים.',
-};
-/** …for three or more starting points. */
-const GROUP_ORDER_TEXT = {
-  equal: 'מסודרים קודם לפי כמה זמן הנסיעה שווה לשניים שהכי רחוקים זה מזה.',
-  balanced: 'מסודרים לפי כמה הם מאוזנים וקרובים לכולם.',
-  gap: 'מסודרים בעיקר לפי כמה הם קרובים, גם אם יש פער בין זמני הנסיעה.',
-};
-
+/** "נקודת האמצע נמצאת באזור חדרה, בערך 34 דק׳ נסיעה מכל צד. מצאנו 26 מקומות." */
 export function renderSummary(container, result) {
   container.replaceChildren();
   // Only claim an equal time when it was measured on both sides, not guessed.
@@ -93,10 +80,8 @@ export function renderSummary(container, result) {
       container.append('בערך ', el('strong', null, formatDuration(time)), ' נסיעה מכל צד. ');
     }
   }
-  const order = result.group ? GROUP_ORDER_TEXT : ORDER_TEXT;
   const n = result.places.length;
-  // One place has no order to speak of.
-  container.append(n > 1 ? `מצאנו ${formatCount(n)} מקומות, ${order[result.priority] || order.balanced}` : n ? 'מצאנו מקום אחד.' : '');
+  container.append(n > 1 ? `מצאנו ${formatCount(n)} מקומות.` : n ? 'מצאנו מקום אחד.' : '');
 }
 
 /**
@@ -132,15 +117,19 @@ export function renderFilters(container, places, active, onChange) {
   if (focused) [...container.children].find((b) => b.dataset.filter === focused)?.focus();
 }
 
-/** How fair a place is, said as the difference itself: "7 דק׳ יותר מתל אביב". */
-function fairnessText(place, labels) {
+/**
+ * How fair a place is, said as the difference itself: "7 דק׳ יותר מתל אביב". By the
+ * minutes the card shows above it, so it is always what they come to.
+ */
+export function fairnessText(place, labels) {
   if (place.times) return groupFairnessText(place, labels?.all);
   const level = fairnessLevel(place.timeA, place.timeB);
-  if (place.diff < 60) return { level, text: 'אותו זמן נסיעה משני הצדדים' };
-  const aLonger = place.timeA > place.timeB;
+  const [a, b] = [place.timeA, place.timeB].map(durationMinutes);
+  if (a === b) return { level, text: 'אותו זמן נסיעה משני הצדדים' };
+  const aLonger = a > b;
   const from = aLonger ? labels?.a : labels?.b;
   const longer = from ? `מ${from}` : `לצד ${aLonger ? 'א׳' : 'ב׳'}`;
-  return { level, text: `${formatDuration(place.diff)} יותר ${longer}` };
+  return { level, text: `${formatDuration(Math.abs(a - b) * 60)} יותר ${longer}` };
 }
 
 /**

@@ -1,7 +1,39 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { groupFairnessText } from '../../site/js/ui/results.js';
+import { fairnessText, groupFairnessText } from '../../site/js/ui/results.js';
 import { groupTimes } from '../../site/js/core/ranking.js';
+import { formatDuration } from '../../site/js/core/format.js';
+
+test('two sides: the difference is that of the minutes the card shows', () => {
+  const labels = { a: 'חיפה', b: 'ירושלים' };
+  const pair = (timeA, timeB) => fairnessText({ timeA, timeB, diff: Math.abs(timeA - timeB) }, labels);
+  // Shown as 47 and 49: rounded on its own, the difference (2.6 minutes) came out as 3.
+  assert.equal(pair(46.5 * 60, 49.1 * 60).text, '2 דק׳ יותר מירושלים');
+  // Shown as 49 and 47: 1.3 minutes.
+  assert.equal(pair(48.6 * 60, 47.3 * 60).text, '2 דק׳ יותר מחיפה');
+  // Under a minute apart, and shown apart: said.
+  assert.equal(pair(47.4 * 60, 47.6 * 60).text, '1 דק׳ יותר מירושלים');
+  // Close to a minute apart, and shown the same.
+  assert.equal(pair(47.4 * 60, 46.5 * 60).text, 'אותו זמן נסיעה משני הצדדים');
+  // Long trips, a side with no name, trips of seconds (shown as a minute).
+  assert.equal(pair(135 * 60, 60 * 60).text, 'שעה ו-15 דק׳ יותר מחיפה');
+  assert.equal(fairnessText({ timeA: 600, timeB: 1200 }).text, '10 דק׳ יותר לצד ב׳');
+  assert.equal(pair(0, 50).text, 'אותו זמן נסיעה משני הצדדים');
+  // How fair it is goes by the trips themselves.
+  assert.equal(pair(20 * 60, 24 * 60).level, 'good');
+  assert.equal(pair(48.6 * 60, 47.3 * 60).level, 'great');
+
+  // Every pair of times up to an hour, 7 seconds apart: the sentence is what the two shown come to.
+  const minutes = (text) => Number(text.match(/^(\d+) דק׳/)?.[1] ?? 60);
+  for (let timeA = 0; timeA < 3600; timeA += 97) {
+    for (let timeB = 0; timeB < 3600; timeB += 7) {
+      const { text } = pair(timeA, timeB);
+      const [a, b] = [timeA, timeB].map((t) => minutes(formatDuration(t)));
+      const expected = a === b ? 'אותו זמן נסיעה משני הצדדים' : `${Math.abs(a - b)} דק׳ יותר מ${a > b ? 'חיפה' : 'ירושלים'}`;
+      assert.equal(text, expected, `${timeA} and ${timeB} seconds, shown as ${a} and ${b}`);
+    }
+  }
+});
 
 /** `pair`: the two who are farthest apart (default: the first two). */
 const said = (minutes, labels, pair) => groupFairnessText(groupTimes(minutes.map((m) => m * 60), pair), labels);

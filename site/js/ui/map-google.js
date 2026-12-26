@@ -392,7 +392,10 @@ export async function createGoogleMapView(container, { mapId, onError, isCancell
       miniStale = true;
       const entry = placeId && placeMarkers.get(placeId);
       drawLegs(entry ? entry.position : null);
-      if (!entry) return updateOverview();
+      if (!entry) {
+        info.close();
+        return updateOverview();
+      }
       setPlaceIcon(placeId, true);
       if (focus) {
         const zoom = Math.max(map.getZoom() ?? 0, PLACE_ZOOM);

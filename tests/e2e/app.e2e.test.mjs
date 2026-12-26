@@ -371,10 +371,86 @@ test('free mode: nothing in the middle itself → the search widens until it fin
   await openOptions(page);
   await page.locator('input[name="priority"][value="gap"]').check({ force: true });
   assert.match(await page.locator('#priority-hint').textContent(), /פער גדול יותר/);
-  assert.match(await page.locator('#results-summary').textContent(), /גם אם יש פער בין הצדדים/);
+  // …which the choice over the list says too.
+  assert.equal(await page.locator('#result-order input:checked').inputValue(), 'gap');
   assert.equal(osmLog.overpass.length + osmLog.osrmTable.length + osmLog.osrmRoute.length, requests);
   // The link to this search keeps the choice.
   assert.equal((await sharedLink(page)).searchParams.get('f'), 'gap');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('phones: what matters more is chosen right over the list it re-sorts, and the form says the same', async () => {
+  const { page, osmLog, errors, context } = await openApp({ viewport: { width: 360, height: 740 } });
+  await context.route('https://overpass-api.de/**', (route) => {
+    const [, lat, lng] = new URLSearchParams(route.request().postData()).get('data').match(/around:\d+,([\d.]+),([\d.]+)/).map(Number);
+    // Cafés to the side of the middle, a long way from both; parks nearer it, but nearer to one side.
+    const elements = Array.from({ length: 12 }, (_, k) => ({
+      type: 'node',
+      id: 9100 + k,
+      ...(k < 6 ? { lat: lat + k * 0.0001, lon: lng - 0.12, tags: { amenity: 'cafe', name: `קפה ${k}` } } : { lat: lat + 0.025 + k * 0.0001, lon: lng + 0.0025, tags: { leisure: 'park', name: `גינה ${k}` } }),
+    }));
+    route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ elements }) });
+  });
+  assert.equal(await page.locator('#result-order').isVisible(), false);
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  await page.waitForTimeout(1600); // the page scrolls to the results
+  const order = page.getByRole('radiogroup', { name: 'מה חשוב יותר?' });
+  assert.equal(await order.getByRole('radio', { checked: true }).inputValue(), 'balanced');
+  const names = () => page.locator('#place-list .place-name').allTextContents();
+  const balanced = await names();
+  const requests = freeRequests(osmLog);
+  await order.scrollIntoViewIfNeeded();
+  assert.match(balanced[0], /גינה/);
+  await order.getByText('זמן שווה').click();
+  const equal = await names();
+  assert.match(equal[0], /קפה/);
+  assert.deepEqual([...equal].sort(), [...balanced].sort());
+  assert.equal(freeRequests(osmLog), requests, 'no new requests');
+  // The list it moves starts on screen, right under it, and its rows slide to their new places.
+  assert.ok(await page.evaluate(() => document.querySelector('#place-list').getBoundingClientRect().top < window.innerHeight));
+  assert.ok(await page.evaluate(() => document.getAnimations().some((a) => a.effect?.target?.classList?.contains('place-card'))));
+  // The keyboard goes on from there: the choice stays, only the list is drawn again.
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement.value), 'balanced');
+  assert.deepEqual(await names(), balanced);
+  await page.keyboard.press('ArrowDown');
+  // The form has it chosen, and the next search keeps it.
+  await page.locator('#trip').click();
+  assert.match(await optionsSummary(page), /פער גמיש/);
+  await openOptions(page);
+  assert.equal(await page.locator('input[name="priority"]:checked').inputValue(), 'gap');
+  // And the other way round.
+  await page.locator('#options .segmented').getByText('זמן שווה').click();
+  assert.equal(await page.locator('#result-order input:checked').inputValue(), 'equal');
+  assert.deepEqual(await names(), equal);
+  assert.equal((await sharedLink(page)).searchParams.get('f'), 'equal');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('a single place: nothing to sort, so no choice of what matters more over it', async () => {
+  const { page, errors, context } = await openApp();
+  let count = 1;
+  await context.route('https://overpass-api.de/**', (route) => {
+    const [, lat, lng] = new URLSearchParams(route.request().postData()).get('data').match(/around:\d+,([\d.]+),([\d.]+)/).map(Number);
+    const elements = Array.from({ length: count }, (_, k) => ({ type: 'node', id: 9200 + k, lat: lat + k * 0.002, lon: lng, tags: { leisure: 'park', name: `גינה ${k}` } }));
+    route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ elements }) });
+  });
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  assert.equal(await page.locator('#place-list .place-card').count(), 1);
+  assert.match(await page.locator('#results-summary').textContent(), /מצאנו מקום אחד\.$/);
+  assert.equal(await page.locator('#result-order').isVisible(), false);
+  // Two have an order.
+  count = 2;
+  await pickSuggestion(page, 'b', 'ירושלים');
+  await search(page);
+  await page.locator('#place-list .place-card').nth(1).waitFor();
+  assert.equal(await page.locator('#result-order').isVisible(), true);
   assert.deepEqual(errors, []);
   await context.close();
 });
@@ -383,7 +459,7 @@ test('a search link with a priority opens with it chosen', async () => {
   const { page, errors, context } = await openApp({ query: '?a=%D7%97%D7%99%D7%A4%D7%94&b=%D7%AA%D7%9C%20%D7%90%D7%91%D7%99%D7%91&f=equal' });
   await page.locator('#place-list .place-card').first().waitFor({ timeout: 20000 });
   assert.equal(await page.locator('input[name="priority"]:checked').getAttribute('value'), 'equal');
-  assert.match(await page.locator('#results-summary').textContent(), /זמן הנסיעה שווה/);
+  assert.equal(await page.locator('#result-order input:checked').inputValue(), 'equal');
   assert.deepEqual(errors, []);
   await context.close();
 });
@@ -1686,6 +1762,44 @@ test('more places than the list holds: the counts say so, and "show more" lists 
   await context.close();
 });
 
+test('the whole row picks its place, from the name to the times and the line between them, and shows that it opens', async () => {
+  for (const viewport of [{ width: 320, height: 640 }, { width: 1280, height: 900 }]) {
+    for (const query of ['?a=%D7%97%D7%99%D7%A4%D7%94&all=32.79400,34.98960&b=%D7%AA%D7%9C+%D7%90%D7%91%D7%99%D7%91&bll=32.08530,34.78180&c=cafe,park', GROUP_LINK]) {
+      const { page, context, errors } = await openApp({ viewport, query });
+      const row = page.locator('#place-list .place-card').nth(1);
+      await row.waitFor({ timeout: 20000 });
+      await page.waitForTimeout(1600); // the page scrolls to the results
+      assert.equal(await row.locator('.is-group').count(), query === GROUP_LINK ? 1 : 0);
+      // Every point of the row, in the middle of the screen, is its button's.
+      const missed = await row.evaluate((el) => {
+        el.scrollIntoView({ block: 'center' });
+        const { left, top, width, height } = el.getBoundingClientRect();
+        const points = [];
+        for (let x = 4; x < width; x += 8) for (let y = 2; y < height; y += 4) points.push([left + x, top + y]);
+        return points.filter(([x, y]) => document.elementFromPoint(x, y)?.closest('.place-main') !== el.querySelector('.place-main')).length;
+      });
+      assert.equal(missed, 0, `${missed} points of the row do nothing at ${viewport.width}px`);
+      assert.ok(await row.locator('.place-chevron').isVisible());
+      const name = await row.locator('.place-name').textContent();
+      const { x, y, width, height } = await row.locator('.place-times').boundingBox();
+      await page.mouse.click(x + width - 90, y + height / 2);
+      const picked = page.locator(isPhoneViewport(page) ? '#picked .place-card' : '#place-list .place-card.is-active');
+      await picked.waitFor();
+      assert.equal(await picked.locator('.place-name').textContent(), name);
+      // Open, it has nothing more to open; its links are links.
+      assert.equal(await picked.locator('.place-chevron').isVisible(), false);
+      const waze = picked.locator('.waze');
+      await waze.scrollIntoViewIfNeeded();
+      assert.ok(await waze.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+      }));
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  }
+});
+
 test('a row of the list never ends (or starts) in a dot, and screen readers hear no dots', async () => {
   const { page, context, errors } = await openApp({ viewport: { width: 500, height: 900 } });
   await manyPlaces(context, 6);
@@ -1975,7 +2089,7 @@ test('phones, free mode: after a search the form folds away and the results star
   // The map right under the header; then the heading, the summary, the chips and the list, together.
   const mapTop = await top('.map-wrap');
   assert.ok(Math.abs(mapTop - headerBottom) < 24, `map at ${mapTop}px, header ends at ${headerBottom}px`);
-  const order = await Promise.all(['.map-wrap', '#results-title', '#results-summary', '#result-filters', '#place-list'].map(top));
+  const order = await Promise.all(['.map-wrap', '#results-title', '#results-summary', '#result-order', '#result-filters', '#place-list'].map(top));
   assert.deepEqual([...order].sort((x, y) => x - y), order, order.join(' < '));
   // The heading and chips are on the first screen with the map.
   assert.ok((await page.locator('#result-filters').boundingBox()).y < 900);
@@ -1991,13 +2105,357 @@ test('phones, free mode: after a search the form folds away and the results star
   await context.close();
 });
 
+/** What the page shows, as Back changes it: the form or the trip over it, the place picked, and the address. */
+const view = (page) =>
+  page.evaluate(() => ({
+    form: document.querySelector('#search-form').checkVisibility(),
+    place: document.querySelector('#place-list .is-active .place-name')?.textContent ?? null,
+    card: document.querySelector('#picked').checkVisibility(),
+    search: location.search,
+  }));
+const RESULTS = { form: false, place: null, card: false, search: '' };
+const FORM = { ...RESULTS, form: true };
+const placeView = (place) => ({ ...RESULTS, place, card: true });
+
+/** Wait for the page to show `expected` (a press of Back may go past an entry or two). */
+async function shows(page, expected) {
+  let now;
+  for (let i = 0; i < 40; i++) {
+    now = await view(page);
+    if (JSON.stringify(now) === JSON.stringify(expected)) break;
+    await page.waitForTimeout(50);
+  }
+  // …and stay so.
+  await page.waitForTimeout(150);
+  assert.deepEqual(await view(page), expected, `shown: ${JSON.stringify(now)}`);
+}
+
+async function phoneResults() {
+  const app = await openApp({ viewport: { width: 390, height: 700 } });
+  await pickSuggestion(app.page, 'a', 'חיפה');
+  await pickSuggestion(app.page, 'b', 'תל אביב');
+  await search(app.page);
+  await shows(app.page, RESULTS);
+  return app;
+}
+const listedPlace = (page, i) => page.locator('#place-list .place-card').nth(i);
+const listedName = (page, i) => listedPlace(page, i).locator('.place-name').textContent();
+const rowTop = (page, i) => listedPlace(page, i).evaluate((row) => row.getBoundingClientRect().top);
+/** Scroll place number `i` of the list to the middle of the screen, and say how far down the screen it is then. */
+const toRow = async (page, i) => {
+  await listedPlace(page, i).evaluate((row) => row.scrollIntoView({ block: 'center' }));
+  await page.waitForTimeout(200);
+  return rowTop(page, i);
+};
+/** The whole row is on the screen. */
+const inSight = (page, i) =>
+  listedPlace(page, i).evaluate((row) => row.getBoundingClientRect().top >= -1 && row.getBoundingClientRect().bottom <= innerHeight + 1);
+const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 2, `${what}: ${b} → ${a}`);
+
+test('phones: Back closes the picked place where it was picked, then brings the form back, and only then leaves', async () => {
+  const { page, context, errors } = await phoneResults();
+  await page.waitForTimeout(1600); // the page scrolls to the results
+  const last = (await page.locator('#place-list .place-card').count()) - 1;
+  assert.ok(last > 7, `a list long enough (${last + 1})`);
+  const [second, lastName] = [await listedName(page, 1), await listedName(page, last)];
+  const landed = () => page.waitForFunction(() => window.scrollY <= 1).then(() => page.waitForTimeout(200));
+  const secondTop = await toRow(page, 1);
+  await listedPlace(page, 1).locator('.place-main').click();
+  await shows(page, placeView(second));
+  await landed(); // up to the map
+  // Picked again (focus is still on its row, off the screen by now): that is not where it was picked.
+  await page.keyboard.press('Enter');
+  await landed();
+  await page.goBack();
+  await shows(page, RESULTS);
+  near(await rowTop(page, 1), secondTop, 'back at the place that was looked at');
+  await listedPlace(page, 1).locator('.place-main').click();
+  await shows(page, placeView(second));
+  await landed();
+  // Another place, far down the list, takes its turn: one press of Back closes them both.
+  const lastTop = await toRow(page, last);
+  await listedPlace(page, last).locator('.place-main').click();
+  await shows(page, placeView(lastName));
+  await landed();
+  // Focus on a link of the card doesn't get lost with it.
+  await page.locator('#picked .waze').focus();
+  await page.goBack();
+  await shows(page, RESULTS);
+  near(await rowTop(page, last), lastTop, 'back at the last place looked at, not at the first');
+  assert.equal(await page.evaluate(() => document.activeElement.closest('.place-card')?.querySelector('.place-name').textContent), lastName);
+  assert.equal(await page.locator('.map-wrap').evaluate((el) => el.style.height), '');
+  // The map too: nothing picked on it, no name bubble.
+  assert.equal(await page.locator('#map .pin-place.is-active').count(), 0);
+  await page.waitForFunction(() => !document.querySelector('#map .leaflet-popup'));
+  // Forward opens it again.
+  await page.goForward();
+  await shows(page, placeView(lastName));
+  await page.goBack();
+  await shows(page, RESULTS);
+  near(await rowTop(page, last), lastTop, 'the same with the page still on its way up to the map');
+  await page.goBack();
+  await shows(page, FORM);
+  assert.equal(await page.locator('#input-a').inputValue(), 'חיפה');
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'trip');
+  await page.goBack();
+  assert.equal(page.url(), 'about:blank');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('phones: Back from the form opened over the results returns to them; after another search it takes one press to the form', async () => {
+  const { page, context, errors } = await phoneResults();
+  await page.locator('#trip').click();
+  await shows(page, FORM);
+  await page.goBack();
+  await shows(page, RESULTS);
+  // The same with a place picked.
+  const third = await listedName(page, 2);
+  await listedPlace(page, 2).locator('.place-main').click();
+  await page.locator('#trip').click();
+  await shows(page, { ...placeView(third), form: true });
+  await page.goBack();
+  await shows(page, placeView(third));
+  // Another search from there: its results replace these.
+  await page.locator('#trip').click();
+  await pickSuggestion(page, 'b', 'ירושלים');
+  await page.locator('#submit').click();
+  await page.locator('#trip-b', { hasText: 'ירושלים' }).waitFor({ state: 'attached', timeout: 20000 });
+  await shows(page, RESULTS);
+  await page.goBack();
+  await shows(page, FORM);
+  assert.equal(await page.locator('#input-b').inputValue(), 'ירושלים');
+  await page.goForward();
+  await shows(page, RESULTS);
+  assert.equal(await page.locator('#trip-b').textContent(), 'ירושלים');
+  await page.goBack();
+  await shows(page, FORM);
+  await page.goBack();
+  assert.equal(page.url(), 'about:blank');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('phones: a place closed by a filter or by another order leaves no press of Back that does nothing', async () => {
+  const { page, context, errors } = await phoneResults();
+  await listedPlace(page, 2).locator('.place-main').click();
+  await page.locator('#result-filters .filter-chip', { hasText: 'פארקים' }).click();
+  await shows(page, RESULTS);
+  const second = await listedName(page, 1);
+  await listedPlace(page, 1).locator('.place-main').click();
+  await shows(page, placeView(second));
+  await page.locator('#result-filters .filter-chip').first().click();
+  await shows(page, RESULTS);
+  await page.goBack();
+  await shows(page, FORM);
+  // The order chosen meanwhile holds in the entries under it: a reload there keeps it.
+  await page.goForward();
+  await shows(page, RESULTS);
+  await listedPlace(page, 2).locator('.place-main').click();
+  await page.locator('input[name="priority"][value="gap"]').evaluate((radio) => radio.click());
+  await shows(page, RESULTS);
+  await page.goBack();
+  await shows(page, FORM);
+  await page.reload();
+  await listedPlace(page, 0).waitFor({ timeout: 20000 });
+  assert.equal(await page.locator('input[name="priority"]:checked').inputValue(), 'gap');
+  // It was the form that was on screen, over the results: so it is after the reload.
+  await shows(page, FORM);
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('phones: a reload comes back to the picked place, and Back goes on from there', async () => {
+  const { page, context, errors } = await phoneResults();
+  const fifth = await listedName(page, 4);
+  await listedPlace(page, 4).locator('.place-main').click();
+  await shows(page, placeView(fifth));
+  await page.reload();
+  await listedPlace(page, 0).waitFor({ timeout: 20000 });
+  await shows(page, placeView(fifth));
+  // It is the user's own pick, not one a link brought: no notices.
+  assert.equal(await page.locator('#status').isVisible(), false);
+  await page.goBack();
+  await shows(page, RESULTS);
+  await page.reload();
+  await listedPlace(page, 0).waitFor({ timeout: 20000 });
+  await shows(page, RESULTS);
+  await page.goBack();
+  await shows(page, FORM);
+  await page.goBack();
+  assert.equal(page.url(), 'about:blank');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('phones: a shared place is where its link opens: Back returns to it from another place, and leaves from it', async () => {
+  const sender = await phoneResults();
+  const fifth = await listedName(sender.page, 4);
+  const query = new URL((await sharedPlace(sender.page, listedPlace(sender.page, 4))).url).search;
+  await sender.context.close();
+
+  const { page, context, errors } = await openApp({ viewport: { width: 390, height: 700 }, query });
+  await listedPlace(page, 0).waitFor({ timeout: 20000 });
+  await shows(page, placeView(fifth));
+  assert.equal(await page.evaluate(() => history.length), 2, 'no entry of the app under it');
+  const second = await listedName(page, 1);
+  await listedPlace(page, 1).locator('.place-main').click();
+  await shows(page, placeView(second));
+  await page.goBack();
+  await shows(page, placeView(fifth));
+  await page.locator('#trip').click();
+  await page.locator('#submit').click();
+  await shows(page, RESULTS);
+  await page.goBack();
+  await shows(page, FORM);
+  await page.goBack();
+  assert.equal(page.url(), 'about:blank');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('wide screens: Back closes the picked place; the form is beside the results, so they add no entry', async () => {
+  for (const key of ['', 'test-key']) {
+    const { page, context, errors } = await openApp({ key, google: key ? {} : null });
+    await pickSuggestion(page, 'a', 'חיפה');
+    await pickSuggestion(page, 'b', 'תל אביב');
+    await search(page);
+    const wide = { ...FORM };
+    await shows(page, wide);
+    const fourth = await listedName(page, 3);
+    await listedPlace(page, 3).locator('.place-main').click();
+    await shows(page, { ...wide, place: fourth });
+    await page.goBack();
+    await shows(page, wide);
+    assert.equal(await page.locator('#map .pin-place.is-active').count(), 0);
+    // Picked on the map, too: the map stays where the user has it.
+    await page.locator('#map .pin-place').first().dispatchEvent('click');
+    assert.notEqual((await view(page)).place, null);
+    await page.goBack();
+    await shows(page, wide);
+    await page.goBack();
+    assert.equal(page.url(), 'about:blank');
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+});
+
+test('wide screens: Back leaves the list where it is, or brings the closed place back in sight', async () => {
+  const { page, context, errors } = await openApp();
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  const last = (await page.locator('#place-list .place-card').count()) - 1;
+  await toRow(page, 1);
+  await listedPlace(page, 1).locator('.place-main').click();
+  await toRow(page, last);
+  await listedPlace(page, last).locator('.place-main').click();
+  await page.waitForTimeout(200);
+  const before = await rowTop(page, last);
+  await page.goBack();
+  await shows(page, FORM);
+  near(await rowTop(page, last), before, 'the last place looked at');
+  // Gone on down the list, and up to its top, with a place picked.
+  for (const [picked, other] of [
+    [1, last],
+    [last, 0],
+  ]) {
+    await toRow(page, picked);
+    await listedPlace(page, picked).locator('.place-main').click();
+    await toRow(page, other);
+    if (!other) await page.evaluate(() => window.scrollTo(0, 0));
+    assert.equal(await inSight(page, picked), false);
+    await page.goBack();
+    await shows(page, FORM);
+    assert.equal(await inSight(page, picked), true, `place ${picked + 1} is in sight`);
+  }
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('wide screens: with the picked place closed by a filter or by another search, one press of Back leaves', async () => {
+  const { page, context, errors } = await openApp();
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  await listedPlace(page, 2).locator('.place-main').click();
+  await page.locator('#result-filters .filter-chip', { hasText: 'פארקים' }).click();
+  await shows(page, FORM);
+  await page.goBack();
+  await page.waitForURL('about:blank');
+  // Back in, with the results as they were or searched again.
+  await page.goForward();
+  await listedPlace(page, 1).waitFor({ timeout: 20000 });
+  await listedPlace(page, 1).locator('.place-main').click();
+  await pickSuggestion(page, 'b', 'ירושלים');
+  await page.locator('#submit').click();
+  await page.locator('#trip-b', { hasText: 'ירושלים' }).waitFor({ timeout: 20000 });
+  await shows(page, FORM);
+  await page.goBack();
+  await page.waitForURL('about:blank');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('Forward to a place of an earlier search changes nothing: a reload shows the results on screen', async () => {
+  // Wide screens: a place picked and closed, then another search from the same entry.
+  const { page, context, errors } = await openApp();
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'תל אביב');
+  await search(page);
+  await listedPlace(page, 2).locator('.place-main').click();
+  await page.goBack();
+  await shows(page, FORM);
+  await pickSuggestion(page, 'b', 'ירושלים');
+  await page.locator('#submit').click();
+  await page.locator('#trip-b', { hasText: 'ירושלים' }).waitFor({ timeout: 20000 });
+  await page.goForward();
+  await shows(page, FORM);
+  await page.reload();
+  await listedPlace(page, 0).waitFor({ timeout: 20000 });
+  assert.equal(await page.locator('#trip-b').textContent(), 'ירושלים');
+  await shows(page, FORM);
+  // The same again after the reload.
+  await page.goForward();
+  await shows(page, FORM);
+  await page.goBack();
+  await page.waitForURL('about:blank');
+  assert.deepEqual(errors, []);
+  await context.close();
+
+  // Phones: Back from the form while its search is still going, and the results come after it.
+  const phone = await phoneResults();
+  await phone.page.locator('#trip').click();
+  await pickSuggestion(phone.page, 'b', 'ירושלים');
+  await phone.context.route(/overpass/, async (route) => {
+    await new Promise((done) => setTimeout(done, 1500));
+    await route.fallback();
+  });
+  await phone.page.locator('#submit').click();
+  await phone.page.goBack();
+  await shows(phone.page, RESULTS);
+  await phone.page.locator('#trip-b', { hasText: 'ירושלים' }).waitFor({ timeout: 20000 });
+  await phone.page.goForward();
+  await shows(phone.page, RESULTS);
+  await phone.page.reload();
+  await listedPlace(phone.page, 0).waitFor({ timeout: 20000 });
+  assert.equal(await phone.page.locator('#trip-b').textContent(), 'ירושלים');
+  await shows(phone.page, RESULTS);
+  await phone.page.goBack();
+  await shows(phone.page, FORM);
+  assert.deepEqual(phone.errors, []);
+  await phone.context.close();
+});
+
 test('desktop: the form stays beside the results, and the chips are under the results heading', async () => {
   const { page, context } = await openApp();
   await pickSuggestion(page, 'a', 'חיפה');
   await pickSuggestion(page, 'b', 'תל אביב');
   await search(page);
   assert.ok(await page.locator('#search-form').isVisible());
-  assert.equal(await page.locator('#results-summary + #result-filters').count(), 1);
+  assert.equal(await page.locator('#results-summary + #result-order + #result-filters').count(), 1);
   await context.close();
 });
 
@@ -2832,7 +3290,11 @@ test('more starting points: the results show everyone\'s time, everyone on the m
   // ג came by public transport, the others drove: the modes show.
   assert.equal(await first.locator('.group-time').nth(2).getAttribute('data-mode'), 'transit');
   // The summary speaks of the longest trip, and the order of everyone.
-  assert.match(await page.locator('#results-summary').textContent(), /הנסיעה הארוכה ביותר לנקודת האמצע: בערך .+ לכולם\./);
+  assert.match(await page.locator('#results-summary').textContent(), /^הנסיעה הארוכה ביותר לנקודת האמצע: בערך [^.]+\. מצאנו 10 מקומות\.$/);
+  // What the list is sorted by, in a group's words for whoever hears it.
+  const order = page.getByRole('radiogroup', { name: 'מה חשוב יותר?' });
+  assert.equal(await order.getAttribute('aria-describedby'), 'priority-hint');
+  assert.equal(await page.locator('#priority-hint').textContent(), 'זמן דומה לשניים שהכי רחוקים זה מזה, בלי להאריך את הדרך.');
   // One pin per starting point.
   assert.equal(await page.locator('#map .pin-a').count(), 1);
   assert.equal(await page.locator('#map .pin-b').count(), 1);
@@ -3140,6 +3602,60 @@ test('the town the middle is in stays the same however the list is sorted: the o
     await page.locator(`input[name="priority"][value="${priority}"]`).check({ force: true });
     assert.match(await page.locator('#results-summary').textContent(), /באזור אמצעית/, priority);
   }
+  await context.close();
+});
+
+test('phones: a pin tapped on the map stays on screen with its card, and a list scrolled to stays put when the card closes', async () => {
+  const { page, errors, context } = await openApp({ viewport: { width: 390, height: 700 } });
+  await pickSuggestion(page, 'a', 'חיפה');
+  await pickSuggestion(page, 'b', 'ירושלים');
+  await search(page);
+  await page.waitForTimeout(1600); // the page scrolls to the results
+  // Where a finger hits one, on what is seen of the map under the header.
+  const tapPin = async () => {
+    const pin = await page.evaluate(() => {
+      for (const el of document.querySelectorAll('#map .pin-place:not(.is-active)')) {
+        const r = el.getBoundingClientRect();
+        const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+        if (y > 90 && document.elementFromPoint(x, y)?.closest('.pin-place') === el) return { x, y };
+      }
+      return null;
+    });
+    await page.mouse.click(pin.x, pin.y);
+    await page.locator('#picked').waitFor();
+    await page.waitForTimeout(400);
+  };
+  const top = (selector) => page.locator(selector).evaluate((el) => Math.round(el.getBoundingClientRect().top));
+  const bottom = (selector) => page.locator(selector).evaluate((el) => el.getBoundingClientRect().bottom);
+  // From the results as they open, from another place's card, and with the map half scrolled away.
+  for (const y of [null, null, 150]) {
+    if (y !== null) {
+      await page.goBack();
+      await page.locator('#picked').waitFor({ state: 'hidden' });
+      await page.evaluate((to) => window.scrollTo(0, to), y);
+    }
+    const before = await page.evaluate(() => Math.round(window.scrollY));
+    const mapTop = await top('.map-wrap');
+    await tapPin();
+    assert.equal(await page.evaluate(() => Math.round(window.scrollY)), before, 'the page did not move');
+    assert.equal(await top('.map-wrap'), mapTop);
+    assert.ok((await bottom('#picked')) <= 700, 'the whole card is on screen');
+  }
+  // Down at the list the other way round: what is tapped there stays under the finger as the card goes.
+  for (const control of ['#result-order label:first-child', '#result-filters button:last-child']) {
+    if (await page.locator('#picked').isHidden()) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await tapPin();
+    }
+    await page.evaluate(() => window.scrollBy(0, document.querySelector('#result-order').getBoundingClientRect().top - 200));
+    await page.waitForTimeout(200);
+    const before = await top(control);
+    await page.locator(control).click();
+    await page.locator('#picked').waitFor({ state: 'hidden' });
+    await page.waitForTimeout(400);
+    assert.ok(Math.abs((await top(control)) - before) <= 2, `${control}: ${before} → ${await top(control)}`);
+  }
+  assert.deepEqual(errors, []);
   await context.close();
 });
 

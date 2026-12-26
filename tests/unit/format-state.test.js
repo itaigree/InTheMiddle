@@ -216,7 +216,7 @@ test('renderSummary says one place in the singular', async () => {
   renderSummary(container, { midpoint, places: [place('1')], priority: 'balanced', balance: null });
   assert.equal(container.parts.join(''), 'מצאנו מקום אחד.');
   renderSummary(container, { midpoint, places: [place('1'), place('2')], priority: 'balanced', balance: null });
-  assert.match(container.parts.join(''), /^מצאנו 2 מקומות, מסודרים/);
+  assert.equal(container.parts.join(''), 'מצאנו 2 מקומות.');
   renderSummary(container, { places: [], priority: 'balanced', balance: null });
   assert.equal(container.parts.join(''), '');
 });
