@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fairnessText, groupFairnessText } from '../../site/js/ui/results.js';
-import { groupTimes } from '../../site/js/core/ranking.js';
+import { fairnessText, gapText, groupFairnessText } from '../../site/js/ui/results.js';
+import { groupTimes, stationPosition } from '../../site/js/core/ranking.js';
 import { formatDuration } from '../../site/js/core/format.js';
 
 test('two sides: the difference is that of the minutes the card shows', () => {
@@ -31,6 +31,37 @@ test('two sides: the difference is that of the minutes the card shows', () => {
       const [a, b] = [timeA, timeB].map((t) => minutes(formatDuration(t)));
       const expected = a === b ? 'אותו זמן נסיעה משני הצדדים' : `${Math.abs(a - b)} דק׳ יותר מ${a > b ? 'חיפה' : 'ירושלים'}`;
       assert.equal(text, expected, `${timeA} and ${timeB} seconds, shown as ${a} and ${b}`);
+    }
+  }
+});
+
+test('a row says the gap between its two times, short', () => {
+  const gap = (a, b) => gapText({ timeA: a * 60, timeB: b * 60 });
+  assert.deepEqual(gap(32, 40), { text: 'פער 8 דק׳', said: 'פער 8 דק׳' });
+  assert.equal(gap(40, 32).text, 'פער 8 דק׳');
+  assert.equal(gap(47.4, 47.6).text, 'פער 1 דק׳');
+  assert.equal(gap(60, 132).text, 'פער שעה ו-12 דק׳');
+  assert.equal(gap(60, 120).text, 'פער שעה');
+  // The same, by the minutes shown. Heard before the times, "same time" alone wouldn't say whose.
+  assert.deepEqual(gap(47.4, 46.5), { text: 'אותו זמן', said: 'אותו זמן משני הצדדים' });
+});
+
+test('the row, its station and the picked place always say the same', () => {
+  for (let timeA = 0; timeA < 5400; timeA += 97) {
+    for (let timeB = 0; timeB < 5400; timeB += 71) {
+      const place = { timeA, timeB };
+      const { text } = gapText(place);
+      const sentence = fairnessText(place, { a: 'חיפה', b: 'ירושלים' }).text;
+      const station = stationPosition(timeA, timeB);
+      const about = `${timeA} and ${timeB} seconds: ${text} | ${sentence} | ${station}%`;
+      if (text === 'אותו זמן') {
+        assert.equal(sentence, 'אותו זמן נסיעה משני הצדדים', about);
+        assert.equal(station, 50, about);
+      } else {
+        const [, difference, longer] = sentence.match(/^(.+) יותר מ(.+)$/);
+        assert.equal(text, `פער ${difference}`, about);
+        assert.equal(longer, station > 50 ? 'חיפה' : 'ירושלים', about);
+      }
     }
   }
 });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { scorePlace, scoreTimes, travelScore, rankPlaces, rankGroupPlaces, rerankPlaces, pickTop, fairnessLevel, dedupePlaces } from '../../site/js/core/ranking.js';
+import { scorePlace, scoreTimes, travelScore, rankPlaces, rankGroupPlaces, rerankPlaces, pickTop, fairnessLevel, stationPosition, tripGap, dedupePlaces } from '../../site/js/core/ranking.js';
 
 const place = (id, extra = {}) => ({ id, name: id, lat: 32, lng: 34.9, category: 'cafe', ...extra });
 
@@ -156,4 +156,42 @@ test('rerankPlaces re-sorts a group by its times', () => {
   assert.deepEqual(again[0].times, [1200, 1200, 3000]);
   // By the same two as before.
   assert.deepEqual(again, rankGroupPlaces([place('even'), place('quick')], rows, { priority: 'gap', pair: [0, 2] }));
+});
+
+const MIN = 60;
+
+test('the station is in the middle of its line only when both times shown are the same', () => {
+  assert.equal(stationPosition(40 * MIN, 40 * MIN), 50);
+  // By the minutes shown, not the seconds: both 47, then 47 and 48.
+  assert.equal(stationPosition(47.4 * MIN, 46.5 * MIN), 50);
+  assert.equal(tripGap(47.4 * MIN, 46.5 * MIN), 0);
+  assert.notEqual(stationPosition(47.4 * MIN, 47.6 * MIN), 50);
+  assert.equal(tripGap(47.4 * MIN, 47.6 * MIN), -1);
+  // Trips of seconds are shown as a minute.
+  assert.equal(stationPosition(0, 50), 50);
+});
+
+test('the station is nearer the side that travels less, by the gap alone', () => {
+  // In % from א's end: past the middle when א travels longer.
+  assert.ok(stationPosition(40 * MIN, 32 * MIN) > 50);
+  assert.ok(stationPosition(32 * MIN, 40 * MIN) < 50);
+  for (const gap of [1, 5, 8, 30, 90]) {
+    const far = stationPosition((10 + gap) * MIN, 10 * MIN);
+    const mirrored = 100 - stationPosition(10 * MIN, (10 + gap) * MIN);
+    assert.ok(Math.abs(mirrored - far) < 1e-9, `${gap} minutes, the other way round`);
+    assert.equal(stationPosition((100 + gap) * MIN, 100 * MIN), far, `${gap} minutes, on longer trips`);
+  }
+});
+
+test('every minute of the gap moves the station: the first ones most, and never to the end', () => {
+  const shift = (gap) => stationPosition((10 + gap) * MIN, 10 * MIN) - 50;
+  for (let gap = 1; gap <= 600; gap++) {
+    assert.ok(shift(gap) > shift(gap - 1), `${gap} minutes`);
+    assert.ok(shift(gap) - shift(gap - 1) < shift(gap - 1) - (gap > 1 ? shift(gap - 2) : -Infinity), `${gap} minutes flatten`);
+  }
+  assert.ok(shift(5) >= 10, `${shift(5)}% at 5 minutes`);
+  assert.ok(shift(8) >= 12, `${shift(8)}% at 8 minutes`);
+  // A fifth of the line, at least, stays on either side of it.
+  assert.ok(stationPosition(48 * 60 * MIN, 0) < 80);
+  assert.ok(stationPosition(0, 48 * 60 * MIN) > 20);
 });

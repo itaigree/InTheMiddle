@@ -1,5 +1,7 @@
 // Scoring candidate places by how fair and how close they are for both sides.
 
+import { durationMinutes } from './format.js';
+
 const isTime = (t) => typeof t === 'number' && Number.isFinite(t) && t >= 0;
 
 /** Minutes of "travel" a great rating is worth; a poor rating costs the same. */
@@ -149,6 +151,26 @@ export function fairnessLevel(timeA, timeB) {
   if (diff <= 3 * 60 || diff / longer <= 0.08) return 'great';
   if (diff <= 8 * 60 || diff / longer <= 0.2) return 'good';
   return 'fair';
+}
+
+/** How many minutes longer א's trip is than ב's, by the minutes shown for each (minus: ב's is longer). */
+export const tripGap = (timeA, timeB) => durationMinutes(timeA) - durationMinutes(timeB);
+
+/** The farthest a station gets from the middle of its line, in % of the line: both ends always show. */
+const STATION_MAX_SHIFT = 30;
+/** The gap (minutes) that takes it half that far. */
+const STATION_HALF_GAP_MIN = 8;
+
+/**
+ * Where a place's station sits on its own line, in % from א's end: the middle when both
+ * times shown are the same, and otherwise nearer the side that travels less. It
+ * exaggerates: drawn to scale (א's share of the two trips), every place worth showing
+ * sat near the middle, and rows couldn't be told apart. Each minute moves it, the first
+ * ones most.
+ */
+export function stationPosition(timeA, timeB) {
+  const gap = tripGap(timeA, timeB);
+  return 50 + (STATION_MAX_SHIFT * gap) / (Math.abs(gap) + STATION_HALF_GAP_MIN);
 }
 
 /** Collapse duplicates (same id, or same name within ~60 m) keeping the first. */
