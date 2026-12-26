@@ -2417,6 +2417,13 @@ body.has-results .how {
   margin-inline-start: auto;
 }
 
+/* With very large text, a time of hours and minutes can be wider than a row to itself: only
+   then does it go on to a second line. */
+#place-list > .place-card:not(.is-active) .time {
+  white-space: normal;
+  text-wrap: balance; /* the minutes and their "דק׳" together */
+}
+
 /* The picked place: each time under its place's name, the line the card's full width below. */
 .place-card.is-active .place-times,
 .picked .place-times {

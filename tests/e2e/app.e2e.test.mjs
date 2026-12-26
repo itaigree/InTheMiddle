@@ -1434,7 +1434,7 @@ test('the gap in a row is whole, inside the row, and takes no room from the two 
     });
   for (const width of [320, 360, 390, 1280]) {
     for (const modeB of ['car', 'transit']) {
-      for (const textSize of ['100%', '150%']) {
+      for (const textSize of ['100%', '150%', '200%']) {
         await page.setViewportSize({ width, height: 900 });
         await page.evaluate((size) => (document.documentElement.style.fontSize = size), textSize);
         const heights = new Set();
