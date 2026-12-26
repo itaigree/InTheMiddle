@@ -1401,10 +1401,10 @@ test('each row says how far apart its two times are, once, and its station moves
   }
 });
 
-test('the gap in a row takes no room from the two times: on narrow phones, on long trips, with the mode icons and with large text', async () => {
+test('the gap in a row is whole, inside the row, and takes no room from the two times: on narrow phones, on long trips, with the mode icons and with large text', async () => {
   const { page, context, errors } = await openApp({ query: '?a=%D7%97%D7%99%D7%A4%D7%94&all=32.79400,34.98960&b=%D7%AA%D7%9C+%D7%90%D7%91%D7%99%D7%91&bll=32.08530,34.78180' });
   await page.locator('#map .pin-a').first().waitFor({ timeout: 20000 });
-  const trips = [[40, 40], [34, 35], [32, 40], [22, 47], [72, 67], [72, 84], [60, 132], [132, 60], [155, 147], [3, 118]];
+  const trips = [[40, 40], [34, 35], [32, 40], [22, 47], [72, 67], [72, 84], [60, 132], [132, 60], [155, 147], [3, 118], [185, 71]];
   const measure = ({ trips, modeB }) =>
     import('./js/ui/results.js').then(({ renderPlaces }) => {
       const list = document.getElementById('place-list');
@@ -1421,7 +1421,8 @@ test('the gap in a row takes no room from the two times: on narrow phones, on lo
         return {
           text: times.textContent.trim(),
           card: { left, right, height },
-          room: times.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight),
+          sides: { left: left + parseFloat(paddingLeft), right: right - parseFloat(paddingRight) },
+          wider: list.scrollWidth - list.clientWidth,
           meta: box('.place-meta'),
           a: box('.time-a'),
           b: box('.time-b'),
@@ -1437,10 +1438,17 @@ test('the gap in a row takes no room from the two times: on narrow phones, on lo
         await page.setViewportSize({ width, height: 900 });
         await page.evaluate((size) => (document.documentElement.style.fontSize = size), textSize);
         const heights = new Set();
-        for (const { text, card, room, meta, a, b, gap, line, station } of await page.evaluate(measure, { trips, modeB })) {
+        for (const { text, card, sides, wider, meta, a, b, gap, line, station } of await page.evaluate(measure, { trips, modeB })) {
           const about = `${text} at ${width}px, ${modeB}, text at ${textSize}`;
-          // The words are whole, on the card, under the details and over the times' letters.
-          assert.ok(gap.width > 20 && gap.left >= card.left && gap.right <= card.right, `the gap is cut: ${about}`);
+          const room = sides.right - sides.left;
+          // The words are whole, on one line, over the middle of the row's line, or as near it as the
+          // row's own sides let them: past those are the list's edge and, on the other side, its spine.
+          assert.ok(gap.width > 20 && gap.left >= sides.left - 1 && gap.right <= sides.right + 1, `the gap is over a side of the row: ${about}`);
+          assert.ok(gap.height < parseFloat(textSize) * 0.2, `the gap is on two lines: ${about}`);
+          const [middle, onLeft, onRight] = [(gap.left + gap.right - line.left - line.right) / 2, gap.left - sides.left, sides.right - gap.right];
+          assert.ok(Math.abs(middle) < 1 || Math.abs(middle > 0 ? onLeft : onRight) < 1, `the gap is off the middle: ${about}`);
+          assert.equal(wider, 0, `the list can scroll sideways: ${about}`);
+          // Under the details, and over the times' letters.
           assert.ok(gap.top >= meta.bottom, `the gap is over the details: ${about}`);
           assert.ok(gap.bottom <= station.top + 1, `the gap is over the station: ${about}`);
           // The line is level with א's time, or if that fills a row of its own, with ב's, if that doesn't too.
