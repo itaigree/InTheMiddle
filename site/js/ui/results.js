@@ -135,13 +135,13 @@ export function fairnessText(place, labels) {
 /**
  * The same difference, short, for a row of the list: "פער 8 דק׳". Which side it is on
  * shows in the two times beside it, and in where the station sits. `said`: as a screen
- * reader hears it with the row's button, before the times.
+ * reader hears it with the row's button, before the times, so it says between what. It
+ * starts with the words on the screen, which is what a voice command says.
  */
 export function gapText({ timeA, timeB }) {
   const gap = Math.abs(tripGap(timeA, timeB));
-  if (!gap) return { text: 'אותו זמן', said: 'אותו זמן משני הצדדים' };
-  const text = `פער ${formatDuration(gap * 60)}`;
-  return { text, said: text };
+  const text = gap ? `פער ${formatDuration(gap * 60)}` : 'אותו זמן';
+  return { text, said: `${text} ${gap ? 'בין' : 'משני'} הצדדים` };
 }
 
 /**

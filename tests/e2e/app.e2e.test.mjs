@@ -1374,7 +1374,7 @@ test('each row says how far apart its two times are, once, and its station moves
       // Heard with the row's button, before the times, and only there.
       const heard = await cards.nth(i).ariaSnapshot();
       assert.equal(heard.match(/פער|אותו זמן/g).length, 1, heard);
-      assert.match(heard.split('\n').find((line) => /button "|button '/.test(line)), gap ? new RegExp(`פער ${gap} דק׳"`) : /אותו זמן משני הצדדים"/);
+      assert.match(heard.split('\n').find((line) => /button "|button '/.test(line)), gap ? new RegExp(`פער ${gap} דק׳ בין הצדדים"`) : /אותו זמן משני הצדדים"/);
     }
     assert.ok(rows.some((r) => r.a !== r.b), JSON.stringify(rows));
     // A bigger gap is farther from the middle, whichever row it is in.

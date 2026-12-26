@@ -37,12 +37,12 @@ test('two sides: the difference is that of the minutes the card shows', () => {
 
 test('a row says the gap between its two times, short', () => {
   const gap = (a, b) => gapText({ timeA: a * 60, timeB: b * 60 });
-  assert.deepEqual(gap(32, 40), { text: 'פער 8 דק׳', said: 'פער 8 דק׳' });
+  assert.deepEqual(gap(32, 40), { text: 'פער 8 דק׳', said: 'פער 8 דק׳ בין הצדדים' });
   assert.equal(gap(40, 32).text, 'פער 8 דק׳');
   assert.equal(gap(47.4, 47.6).text, 'פער 1 דק׳');
   assert.equal(gap(60, 132).text, 'פער שעה ו-12 דק׳');
   assert.equal(gap(60, 120).text, 'פער שעה');
-  // The same, by the minutes shown. Heard before the times, "same time" alone wouldn't say whose.
+  // The same, by the minutes shown. Heard before the times, "same time" alone wouldn't say whose, and "gap" between what.
   assert.deepEqual(gap(47.4, 46.5), { text: 'אותו זמן', said: 'אותו זמן משני הצדדים' });
 });
 
