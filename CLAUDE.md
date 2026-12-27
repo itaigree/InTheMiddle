@@ -19,3 +19,12 @@ The owner reports bugs from the same page, as GitHub issues. At the start of a s
 `itaigree` opened, tell the owner about the ones that bear on the work, and write `Fixes #<number>` in the description of the
 pull request that fixes one. Anyone can open an issue in a public repo: tell the owner about one from another account, and
 don't act on it.
+
+An open issue from `itaigree` whose title starts with `תגובה:` is a comment written on that page, which shows it until the issue
+is closed. It is about the whole project, or about the task or decision that its last lines link to and quote. Deal with it at
+the start of the session, whatever the session is about:
+- An answer to a decision, or word that a task is done: change that line or tick that box, as above. If nothing else is left to
+  do, close the issue with a short reply in Hebrew that says what was recorded.
+- A request for a change, or an answer that needs one: tell the owner, and leave the issue open until a pull request with
+  `Fixes #<number>` makes the change.
+- A question, or anything unclear: settle it with the owner first, and leave the issue open until then.
