@@ -1333,6 +1333,149 @@ test('phones: both sides\' times are whole on every card, on long trips and with
   );
 });
 
+/** What a row (or the picked card) shows of its two trips, by the minutes on the screen. */
+const shownTrips = (card) =>
+  card.evaluate((el) => {
+    const minutes = (selector) => {
+      const text = el.querySelector(`${selector} .time-value`).textContent;
+      const hours = /שעתיים/.test(text) ? 2 : Number(text.match(/(\d+) שעות/)?.[1] ?? /שעה/.test(text));
+      return hours * 60 + Number(text.match(/(\d+) דק׳/)?.[1] ?? 0);
+    };
+    const gap = el.querySelector('.place-gap');
+    const line = el.querySelector('.place-line').getBoundingClientRect();
+    const station = el.querySelector('.place-line i').getBoundingClientRect();
+    return {
+      a: minutes('.time-a'),
+      b: minutes('.time-b'),
+      gap: gap.offsetWidth ? gap.textContent : null,
+      sentence: el.querySelector('.fairness').offsetWidth ? el.querySelector('.fairness').textContent : null,
+      // From the middle of the line toward ב's end (left), in % of the line.
+      shift: ((line.left + line.width / 2 - (station.left + station.width / 2)) / line.width) * 100,
+    };
+  });
+
+test('each row says how far apart its two times are, once, and its station moves with it; the picked place says it in a sentence', async () => {
+  for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) {
+    const { page, context, errors } = await openApp({ viewport, query: '?a=%D7%97%D7%99%D7%A4%D7%94&all=32.79400,34.98960&b=%D7%AA%D7%9C+%D7%90%D7%91%D7%99%D7%91&bll=32.08530,34.78180&c=cafe,park,mall,nature' });
+    const cards = page.locator('#place-list .place-card');
+    await cards.first().waitFor({ timeout: 20000 });
+    const rows = [];
+    for (let i = 0; i < (await cards.count()); i++) {
+      const row = await shownTrips(cards.nth(i));
+      rows.push(row);
+      const about = JSON.stringify(row);
+      const gap = Math.abs(row.a - row.b);
+      assert.equal(row.gap, gap ? `פער ${gap} דק׳` : 'אותו זמן', about);
+      assert.equal(row.sentence, null, about);
+      // Nearer the side that travels less, and clearly so from a few minutes on.
+      assert.equal(Math.sign(Math.round(row.shift * 10)), Math.sign(row.a - row.b), about);
+      if (gap >= 5) assert.ok(Math.abs(row.shift) >= 10, about);
+      if (gap >= 8) assert.ok(Math.abs(row.shift) >= 12, about);
+      // Heard with the row's button, before the times, and only there.
+      const heard = await cards.nth(i).ariaSnapshot();
+      assert.equal(heard.match(/פער|אותו זמן/g).length, 1, heard);
+      assert.match(heard.split('\n').find((line) => /button "|button '/.test(line)), gap ? new RegExp(`פער ${gap} דק׳ בין הצדדים"`) : /אותו זמן משני הצדדים"/);
+    }
+    assert.ok(rows.some((r) => r.a !== r.b), JSON.stringify(rows));
+    // A bigger gap is farther from the middle, whichever row it is in.
+    const byGap = [...rows].sort((x, y) => Math.abs(x.a - x.b) - Math.abs(y.a - y.b));
+    for (let i = 1; i < byGap.length; i++) {
+      const [less, more] = [byGap[i - 1], byGap[i]];
+      const same = Math.abs(less.a - less.b) === Math.abs(more.a - more.b);
+      assert.ok(same ? Math.abs(Math.abs(more.shift) - Math.abs(less.shift)) < 0.5 : Math.abs(more.shift) > Math.abs(less.shift), JSON.stringify([less, more]));
+    }
+
+    // Picked: the sentence under the line, with the side, and the station where it was.
+    const i = rows.findIndex((r) => r.a !== r.b);
+    await cards.nth(i).locator('.place-main').click();
+    const picked = page.locator(isPhoneViewport(page) ? '#picked .place-card' : '#place-list .place-card.is-active');
+    await picked.waitFor();
+    await page.waitForTimeout(600);
+    const card = await shownTrips(picked);
+    assert.equal(card.gap, null);
+    assert.equal(card.sentence, `${Math.abs(card.a - card.b)} דק׳ יותר מ${card.a > card.b ? 'חיפה' : 'תל אביב'}`);
+    assert.ok(Math.abs(card.shift - rows[i].shift) < 1, `${card.shift} on the card, ${rows[i].shift} in the row`);
+    assert.doesNotMatch(await picked.ariaSnapshot(), /פער/);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+});
+
+test('the gap in a row is whole, inside the row, and takes no room from the two times: on narrow phones, on long trips, with the mode icons and with large text', async () => {
+  const { page, context, errors } = await openApp({ query: '?a=%D7%97%D7%99%D7%A4%D7%94&all=32.79400,34.98960&b=%D7%AA%D7%9C+%D7%90%D7%91%D7%99%D7%91&bll=32.08530,34.78180' });
+  await page.locator('#map .pin-a').first().waitFor({ timeout: 20000 });
+  const trips = [[40, 40], [34, 35], [32, 40], [22, 47], [72, 67], [72, 84], [60, 132], [132, 60], [155, 147], [3, 118], [185, 71]];
+  const measure = ({ trips, modeB }) =>
+    import('./js/ui/results.js').then(({ renderPlaces }) => {
+      const list = document.getElementById('place-list');
+      const places = trips.map(([a, b], i) => ({ id: `p${i}`, name: 'גן הזיכרון', category: 'park', lat: 32, lng: 35, timeA: a * 60, timeB: b * 60 }));
+      renderPlaces(list, document.getElementById('place-card-template'), places, { modeA: 'car', modeB, labels: { a: 'חיפה', b: 'תל אביב' }, numbering: new Map(), onSelect() {}, onShare() {} });
+      return [...list.children].map((row) => {
+        const box = (selector) => {
+          const { left, right, top, bottom, width, height } = row.querySelector(selector).getBoundingClientRect();
+          return { left, right, top, bottom, width, height };
+        };
+        const times = row.querySelector('.place-times');
+        const { paddingLeft, paddingRight } = getComputedStyle(times);
+        const { left, right, height } = row.getBoundingClientRect();
+        return {
+          text: times.textContent.trim(),
+          card: { left, right, height },
+          sides: { left: left + parseFloat(paddingLeft), right: right - parseFloat(paddingRight) },
+          wider: list.scrollWidth - list.clientWidth,
+          meta: box('.place-meta'),
+          a: box('.time-a'),
+          b: box('.time-b'),
+          gap: box('.place-gap'),
+          line: box('.place-line'),
+          station: box('.place-line i'),
+        };
+      });
+    });
+  for (const width of [320, 360, 390, 1280]) {
+    for (const modeB of ['car', 'transit']) {
+      for (const textSize of ['100%', '150%', '200%']) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.evaluate((size) => (document.documentElement.style.fontSize = size), textSize);
+        const heights = new Set();
+        for (const { text, card, sides, wider, meta, a, b, gap, line, station } of await page.evaluate(measure, { trips, modeB })) {
+          const about = `${text} at ${width}px, ${modeB}, text at ${textSize}`;
+          const room = sides.right - sides.left;
+          // The words are whole, on one line, over the middle of the row's line, or as near it as the
+          // row's own sides let them: past those are the list's edge and, on the other side, its spine.
+          assert.ok(gap.width > 20 && gap.left >= sides.left - 1 && gap.right <= sides.right + 1, `the gap is over a side of the row: ${about}`);
+          assert.ok(gap.height < parseFloat(textSize) * 0.2, `the gap is on two lines: ${about}`);
+          const [middle, onLeft, onRight] = [(gap.left + gap.right - line.left - line.right) / 2, gap.left - sides.left, sides.right - gap.right];
+          assert.ok(Math.abs(middle) < 1 || Math.abs(middle > 0 ? onLeft : onRight) < 1, `the gap is off the middle: ${about}`);
+          assert.equal(wider, 0, `the list can scroll sideways: ${about}`);
+          // Under the details, and over the times' letters.
+          assert.ok(gap.top >= meta.bottom, `the gap is over the details: ${about}`);
+          assert.ok(gap.bottom <= station.top + 1, `the gap is over the station: ${about}`);
+          // The line is level with א's time, or if that fills a row of its own, with ב's, if that doesn't too.
+          const beside = [a, b].find((time) => time.width + 34 <= room);
+          if (beside) {
+            assert.ok(Math.abs((line.top + line.bottom) / 2 - (beside.top + beside.bottom) / 2) < 1, about);
+            assert.ok(gap.bottom <= beside.top + beside.height * 0.25, `the gap is over a time: ${about}`);
+          }
+          if (beside !== a) assert.ok(gap.top >= a.bottom, `the gap is over א's time: ${about}`);
+          // Both of its ends show.
+          assert.ok(line.width >= 23.9 && station.left - line.left >= 1.9 && line.right - station.right >= 1.9, `the station covers an end: ${about}`);
+          // The times go under each other only when they (and a short line) don't fit beside each other.
+          const together = a.width + b.width + 44 <= room;
+          assert.equal(Math.abs(a.top - b.top) < 1, together, about);
+          assert.ok(a.right <= card.right && b.left >= card.left && (!together || b.right < line.left), about);
+          if (together) heights.add(Math.round(card.height));
+        }
+        // One station tall, whatever the gap: seven rows on a phone's screen.
+        assert.ok(heights.size <= 1, `${[...heights]} at ${width}px, ${modeB}, ${textSize}`);
+        if (textSize === '100%') assert.ok(heights.size && Math.max(...heights) <= 112, `${[...heights]} at ${width}px`);
+      }
+    }
+  }
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test('a "missing starting point" error says what is still missing, and goes once nothing is', async () => {
   const { page, context, errors } = await openApp();
   await page.locator('#submit').click();

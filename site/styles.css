@@ -1708,18 +1708,28 @@ body.has-map .map-placeholder {
   color: var(--muted);
 }
 
-/* א's blue runs from the start to the station, ב's orange from the station to the end. */
+/* How far apart the two times are, in words: for the rows of the list (below). The picked
+   place says it in a sentence, with the side. */
+.place-gap,
+.place-gap-said {
+  display: none;
+}
+
+/* א's blue runs from the start to the station, ב's orange from the station to the end.
+   However short the line, a bit of both ends shows beside the station. */
 .place-line {
+  display: block;
+  --station: clamp(9px, var(--split, 50%), 100% - 9px);
   position: relative;
   height: 4px;
   border-radius: 2px;
-  background: linear-gradient(to left, var(--side-a) 0 var(--split, 50%), var(--side-b) var(--split, 50%) 100%);
+  background: linear-gradient(to left, var(--side-a) 0 var(--station), var(--side-b) var(--station) 100%);
 }
 
 .place-line i {
   position: absolute;
   top: 50%;
-  right: var(--split, 50%);
+  right: var(--station);
   width: 14px;
   height: 14px;
   border-radius: 50%;
@@ -2357,15 +2367,61 @@ body.has-results .how {
 #place-list > .place-card:not(.is-active) .place-times:not(.is-group) {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-end;
   gap: 2px 10px;
+  padding-top: 1px;
+  overflow-x: clip; /* the gap's words, before sticky (below) holds them in, would make the list wider */
 }
 
-#place-list > .place-card:not(.is-active) .place-times:not(.is-group) .place-line {
+/* Between the two times: how far apart they are, over the line, which stays level with
+   them. The words take none of the line's room: where it's shorter than they are, they
+   reach over the times, above their letters, so a row wraps no sooner for them. */
+#place-list > .place-card:not(.is-active) .place-split {
+  display: grid;
   flex: 1 1 24px;
+  min-width: 24px;
+}
+
+#place-list > .place-card:not(.is-active) .place-gap {
+  display: block;
+  grid-area: 1 / 1;
+  /* In the middle of the line, but never past the row's own sides (those of .place-times):
+     sticky holds them there, whichever time went down to a row of its own. The margins are
+     how far past the line they may reach. */
+  justify-self: center;
+  position: sticky;
+  inset-inline: 60px 16px;
+  margin: 0 -7rem -6px;
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.25;
+}
+
+#place-list > .place-card:not(.is-active) .place-gap-said {
+  display: block;
+}
+
+#place-list > .place-card:not(.is-active) .place-line {
+  grid-area: 2 / 1;
+  align-self: center;
+}
+
+/* As tall as a time, so that the line is level with the two of them. */
+#place-list > .place-card:not(.is-active) .place-split::after {
+  content: '\200b';
+  grid-area: 2 / 1;
+  font-size: 1.125rem;
 }
 
 #place-list > .place-card:not(.is-active) .time-b {
   margin-inline-start: auto;
+}
+
+/* With very large text, a time of hours and minutes can be wider than a row to itself: only
+   then does it go on to a second line. */
+#place-list > .place-card:not(.is-active) .time {
+  white-space: normal;
+  text-wrap: balance; /* the minutes and their "דק׳" together */
 }
 
 /* The picked place: each time under its place's name, the line the card's full width below. */
@@ -2417,9 +2473,14 @@ body.has-results .how {
   text-align: end;
 }
 
+.place-card.is-active .place-split,
+.picked .place-split {
+  display: block;
+  grid-area: line;
+}
+
 .place-card.is-active .place-line,
 .picked .place-line {
-  grid-area: line;
   height: 6px;
   border-radius: 3px;
 }

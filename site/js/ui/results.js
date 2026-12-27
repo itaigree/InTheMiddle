@@ -3,7 +3,7 @@
 import { categoryById } from '../core/categories.js';
 import { haversine } from '../core/geo.js';
 import { formatDuration, durationMinutes, formatCount, formatRating } from '../core/format.js';
-import { fairnessLevel, fairTrips } from '../core/ranking.js';
+import { fairnessLevel, fairTrips, stationPosition, tripGap } from '../core/ranking.js';
 import { wazeUrl, googleMapsUrl } from './links.js';
 import { categoryRoundel } from './category-icons.js';
 
@@ -124,12 +124,24 @@ export function renderFilters(container, places, active, onChange) {
 export function fairnessText(place, labels) {
   if (place.times) return groupFairnessText(place, labels?.all);
   const level = fairnessLevel(place.timeA, place.timeB);
-  const [a, b] = [place.timeA, place.timeB].map(durationMinutes);
-  if (a === b) return { level, text: 'אותו זמן נסיעה משני הצדדים' };
-  const aLonger = a > b;
+  const gap = tripGap(place.timeA, place.timeB);
+  if (!gap) return { level, text: 'אותו זמן נסיעה משני הצדדים' };
+  const aLonger = gap > 0;
   const from = aLonger ? labels?.a : labels?.b;
   const longer = from ? `מ${from}` : `לצד ${aLonger ? 'א׳' : 'ב׳'}`;
-  return { level, text: `${formatDuration(Math.abs(a - b) * 60)} יותר ${longer}` };
+  return { level, text: `${formatDuration(Math.abs(gap) * 60)} יותר ${longer}` };
+}
+
+/**
+ * The same difference, short, for a row of the list: "פער 8 דק׳". Which side it is on
+ * shows in the two times beside it, and in where the station sits. `said`: as a screen
+ * reader hears it with the row's button, before the times, so it says between what. It
+ * starts with the words on the screen, which is what a voice command says.
+ */
+export function gapText({ timeA, timeB }) {
+  const gap = Math.abs(tripGap(timeA, timeB));
+  const text = gap ? `פער ${formatDuration(gap * 60)}` : 'אותו זמן';
+  return { text, said: `${text} ${gap ? 'בין' : 'משני'} הצדדים` };
 }
 
 /**
@@ -323,9 +335,11 @@ export function renderPlaces(list, template, places, { modeA, modeB, modes, labe
     } else {
       fillTime('.time-a', 'א׳', labels?.a, modeA, place.timeA);
       fillTime('.time-b', 'ב׳', labels?.b, modeB, place.timeB);
-      // The station sits on the place's own א–ב line where the trip splits: nearer the side that travels less.
-      const total = place.timeA + place.timeB;
-      node.querySelector('.place-line').style.setProperty('--split', `${total > 0 ? (place.timeA / total) * 100 : 50}%`);
+      node.querySelector('.place-line').style.setProperty('--split', `${stationPosition(place.timeA, place.timeB)}%`);
+      // Seen over the line, and heard once, with the row's button.
+      const gap = gapText(place);
+      node.querySelector('.place-gap').textContent = gap.text;
+      node.querySelector('.place-gap-said').textContent = gap.said;
     }
     const fairness = fairnessText(place, labels);
     const fairEl = node.querySelector('.fairness');
