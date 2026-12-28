@@ -844,14 +844,14 @@ test('the footer says which version the page runs', async () => {
   await local.context.close();
 });
 
-test('the coffee button opens the PayPal link; without a link, and in the Android app, there is no button', async () => {
+test('the coffee button opens the bit link; without a link, and in the Android app, there is no button', async () => {
   const source = fs.readFileSync(new URL('../../site/js/main.js', import.meta.url), 'utf8');
   const withLink = (url) => {
     const changed = source.replace(/const COFFEE_URL = '[^']*';/, `const COFFEE_URL = '${url}';`);
     assert.ok(changed.includes(`const COFFEE_URL = '${url}';`));
     return { '/js/main.js': changed };
   };
-  const url = 'https://paypal.me/example';
+  const url = 'https://www.bitpay.co.il/app/me/example';
   const { page, errors, context } = await openApp({ files: withLink(url) });
   const button = page.getByRole('link', { name: 'קנה לי קפה!' });
   assert.equal(await button.isVisible(), true);

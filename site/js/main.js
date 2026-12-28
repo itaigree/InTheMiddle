@@ -26,8 +26,8 @@ const $ = (id) => document.getElementById(id);
  */
 const shareStore = createShareStore(config);
 
-/** "קנה לי קפה!" in the footer: the owner's PayPal link. Empty = no button. */
-const COFFEE_URL = '';
+/** "קנה לי קפה!" in the footer: the owner's bit link. Empty = no button. */
+const COFFEE_URL = 'https://www.bitpay.co.il/app/me/E1A1FADE-F03F-6FFE-9F2A-3F0CF896C6078E36';
 
 /** Places listed at first; "show more" lists the rest, so the list holds as many as the counts say. */
 const RESULTS_LIMIT = 20;
