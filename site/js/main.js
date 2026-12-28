@@ -26,7 +26,11 @@ const $ = (id) => document.getElementById(id);
  */
 const shareStore = createShareStore(config);
 
-/** "קנה לי קפה!" in the footer: the owner's bit link. Empty = no button. */
+/**
+ * "קנה לי קפה!" in the footer: the owner's bit link. Empty = no button.
+ * bit opens its link only on a phone, so on a computer the button shows the same link as a QR code. It is drawn in
+ * index.html (#coffee-qr): a new link needs a new code there too.
+ */
 const COFFEE_URL = 'https://www.bitpay.co.il/app/me/E1A1FADE-F03F-6FFE-9F2A-3F0CF896C6078E36';
 
 /** Places listed at first; "show more" lists the rest, so the list holds as many as the counts say. */
@@ -2038,8 +2042,10 @@ function fillForm(state, { own = false } = {}) {
 function init() {
   // Not in the Android app: Google Play limits links to payments outside its own billing.
   if (COFFEE_URL && !navigator.userAgent.includes('InTheMiddleApp/')) {
+    const qr = $('coffee-qr');
     $('coffee').querySelector('a').href = COFFEE_URL;
-    $('coffee').hidden = false;
+    (/Android|iPhone|iPad|iPod/.test(navigator.userAgent) ? $('coffee') : qr).hidden = false;
+    qr.addEventListener('toggle', () => qr.open && qr.scrollIntoView({ block: 'nearest' }));
   }
   // Which deploy this page runs (to tell an old open tab from the current site).
   if (config.build) {
