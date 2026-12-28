@@ -1077,6 +1077,19 @@ function plainAddress() {
 }
 
 /**
+ * A visit that isn't a real one: a browser run by a program, or one of the owner's
+ * own devices, which carry a mark that all the apps on this address share (README).
+ */
+function isOwnVisit() {
+  if (navigator.webdriver) return true;
+  try {
+    return localStorage.getItem('noVisitCount') !== null;
+  } catch {
+    return false; // storage is blocked: count as usual
+  }
+}
+
+/**
  * Counts visits with Cloudflare Web Analytics: no cookies, nothing stored on the
  * device, nothing about the search. Off until the deploy sets CF_ANALYTICS_TOKEN,
  * and off on http (local runs and the tests). One page view per page load: the
@@ -1084,6 +1097,7 @@ function plainAddress() {
  */
 function startVisitCount(token) {
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(token || '') || location.protocol !== 'https:') return;
+  if (isOwnVisit()) return;
   const script = document.createElement('script');
   script.defer = true;
   script.src = 'https://static.cloudflareinsights.com/beacon.min.js';
