@@ -844,7 +844,7 @@ test('the footer says which version the page runs', async () => {
   await local.context.close();
 });
 
-test('the coffee button opens the bit link; without a link, and in the Android app, there is no button', async () => {
+test('the coffee button opens the bit link on a phone and shows it as a QR code on a computer; without a link, and in the Android app, there is no button', async () => {
   const source = fs.readFileSync(new URL('../../site/js/main.js', import.meta.url), 'utf8');
   const withLink = (url) => {
     const changed = source.replace(/const COFFEE_URL = '[^']*';/, `const COFFEE_URL = '${url}';`);
@@ -852,20 +852,30 @@ test('the coffee button opens the bit link; without a link, and in the Android a
     return { '/js/main.js': changed };
   };
   const url = 'https://www.bitpay.co.il/app/me/example';
-  const { page, errors, context } = await openApp({ files: withLink(url) });
-  const button = page.getByRole('link', { name: 'קנה לי קפה!' });
+  const phone = await openApp({ files: withLink(url), contextOptions: { userAgent: 'Mozilla/5.0 (Linux; Android 16) Chrome/143.0 Mobile Safari/537.36' } });
+  const button = phone.page.getByRole('link', { name: 'קנה לי קפה!' });
   assert.equal(await button.isVisible(), true);
   assert.equal(await button.getAttribute('href'), url);
+  assert.equal(await phone.page.locator('#coffee-qr').isVisible(), false);
+  assert.deepEqual(phone.errors, []);
+  await phone.context.close();
+
+  const { page, errors, context } = await openApp({ files: withLink(url) });
+  const code = page.getByRole('img', { name: 'קוד QR לתשלום ב-bit' });
+  assert.equal(await page.locator('#coffee').isVisible(), false);
+  assert.equal(await code.isVisible(), false);
+  await page.locator('#coffee-qr summary').click();
+  await code.waitFor();
   assert.deepEqual(errors, []);
   await context.close();
 
   const none = await openApp({ files: withLink('') });
-  assert.equal(await none.page.locator('#coffee').isVisible(), false);
+  assert.equal(await none.page.getByText('קנה לי קפה!').filter({ visible: true }).count(), 0);
   await none.context.close();
 
   const app = await openApp({ files: withLink(url), contextOptions: { userAgent: 'Mozilla/5.0 (Linux; Android 16) InTheMiddleApp/1.0' } });
   assert.equal(await app.page.locator('#app-version-wrap').count(), 1);
-  assert.equal(await app.page.locator('#coffee').isVisible(), false);
+  assert.equal(await app.page.getByText('קנה לי קפה!').filter({ visible: true }).count(), 0);
   await app.context.close();
 });
 

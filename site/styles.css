@@ -1966,6 +1966,30 @@ body.has-map .map-placeholder {
   border-color: var(--muted);
 }
 
+.coffee-qr summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.coffee-qr summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Dark on white in both themes: that is what phones read. */
+.coffee-qr svg {
+  display: block;
+  width: 205px;
+  margin: 4px auto 8px;
+  border-radius: var(--radius-sm);
+  background: #fff;
+}
+
+.app-footer .coffee-qr p {
+  margin-bottom: 8px;
+  color: var(--text);
+  font-size: 0.875rem;
+}
+
 /* A button that reads as a footer link (the version, the share check's actions). */
 .link-button {
   padding: 0;
