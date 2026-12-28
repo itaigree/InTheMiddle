@@ -1944,6 +1944,28 @@ body.has-map .map-placeholder {
   color: var(--muted);
 }
 
+/* "קנה לי קפה!" */
+.app-footer .coffee {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin: 8px 0;
+  padding: 0 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-decoration: none;
+  transition: border-color 0.15s;
+}
+
+.app-footer .coffee:hover {
+  border-color: var(--muted);
+}
+
 /* A button that reads as a footer link (the version, the share check's actions). */
 .link-button {
   padding: 0;
